@@ -1,13 +1,14 @@
 /**
  * OAuth wiring against the real @cloudflare/workers-oauth-provider inside workerd,
- * with the production compatibility flags (issue #299). Only the network is faked:
- * GitHub, third-party document hosts, and the path back to this Worker's own front
- * door, which `global_fetch_strictly_public` provides in production.
+ * with the production compatibility flags (issues #299, #302). Only the network is
+ * faked: GitHub, third-party document hosts, and the path back to this Worker's own
+ * front door, which `global_fetch_strictly_public` provides in production.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import worker from "./index.js";
 import { CLIENT_METADATA_PATH } from "./client-metadata.js";
+import { BROWSER_COOKIE, CONSENT_PATH } from "./consent.js";
 
 const ORIGIN = "https://rag.example.com";
 const BRIDGE_CLIENT_ID = `${ORIGIN}${CLIENT_METADATA_PATH}`;
@@ -18,19 +19,25 @@ let documentResponses: Map<string, () => Response>;
 let outbound: string[];
 let nextGitHubUser: number;
 let callerIp: string;
+let browserCookie: string | null;
 
+/** The one browser of a test: carries the cookie the Worker last set, as a browser would. */
 async function callWorker(input: string, init?: RequestInit): Promise<Response> {
   const ctx = createExecutionContext();
   const request = new Request(input, init);
   request.headers.set("CF-Connecting-IP", callerIp);
+  if (browserCookie) request.headers.set("Cookie", `${BROWSER_COOKIE}=${browserCookie}`);
   const response = await worker.fetch(request, env as never, ctx);
   await waitOnExecutionContext(ctx);
+  const set = response.headers.get("Set-Cookie")?.match(new RegExp(`^${BROWSER_COOKIE}=([^;]+)`));
+  if (set) browserCookie = set[1];
   return response;
 }
 
 beforeEach(() => {
   documentResponses = new Map();
   outbound = [];
+  browserCookie = null;
   nextGitHubUser = Math.floor(Math.random() * 1e9) + 1;
   // The limiter lives as long as the isolate: each test gets its own count.
   callerIp = `2001:db8::${crypto.randomUUID().slice(0, 4)}:${crypto.randomUUID().slice(0, 4)}`;
@@ -72,16 +79,46 @@ async function authorize(clientId: string, redirectUri: string): Promise<Respons
   return callWorker(url.toString());
 }
 
-/** Browser path: authorize -> GitHub -> callback -> the client's redirect URI. */
-async function completeAuthorization(clientId: string, redirectUri: string): Promise<string> {
-  const start = await authorize(clientId, redirectUri);
+/** Follows authorize's redirect to the consent page, and reads the token its form posts. */
+async function openConsent(start: Response): Promise<{ page: Response; html: string; token: string }> {
   expect(start.status).toBe(302);
-  const github = new URL(start.headers.get("Location")!);
+  const location = new URL(start.headers.get("Location")!);
+  expect(location.origin + location.pathname).toBe(`${ORIGIN}${CONSENT_PATH}`);
+  const page = await callWorker(location.toString());
+  const html = await page.text();
+  return { page, html, token: html.match(/name="request" value="([^"]+)"/)?.[1] ?? "" };
+}
+
+function decide(token: string, decision: string): Promise<Response> {
+  return callWorker(`${ORIGIN}${CONSENT_PATH}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ request: token, decision }),
+  });
+}
+
+/** authorize -> consent page -> Approve: the GitHub authorize URL the browser is sent to. */
+async function approveToGitHub(clientId: string, redirectUri: string): Promise<URL> {
+  const { page, token } = await openConsent(await authorize(clientId, redirectUri));
+  expect(page.status).toBe(200);
+  const approved = await decide(token, "approve");
+  expect(approved.status).toBe(302);
+  const github = new URL(approved.headers.get("Location")!);
   expect(github.origin).toBe("https://github.com");
-  const callback = new URL(`${ORIGIN}/oauth/callback`);
-  callback.searchParams.set("code", "synthetic-github-code");
-  callback.searchParams.set("state", github.searchParams.get("state")!);
-  const finished = await callWorker(callback.toString());
+  return github;
+}
+
+function callback(state: string): Promise<Response> {
+  const url = new URL(`${ORIGIN}/oauth/callback`);
+  url.searchParams.set("code", "synthetic-github-code");
+  url.searchParams.set("state", state);
+  return callWorker(url.toString());
+}
+
+/** Browser path: authorize -> consent -> GitHub -> callback -> the client's redirect URI. */
+async function completeAuthorization(clientId: string, redirectUri: string): Promise<string> {
+  const github = await approveToGitHub(clientId, redirectUri);
+  const finished = await callback(github.searchParams.get("state")!);
   expect(finished.status).toBe(302);
   const landed = new URL(finished.headers.get("Location")!);
   expect(landed.origin + landed.pathname).toBe(new URL(redirectUri).origin + "/callback");
@@ -128,22 +165,27 @@ async function registerClient(redirectUris: string[]): Promise<string> {
   return ((await response.json()) as { client_id: string }).client_id;
 }
 
-/** A callback carrying a chosen client_id, as anyone can write one: state is unsigned. */
-function callbackWithState(clientId: unknown): Promise<Response> {
-  const callback = new URL(`${ORIGIN}/oauth/callback`);
-  callback.searchParams.set("code", "synthetic-github-code");
-  callback.searchParams.set("state", btoa(JSON.stringify({
+/** The unsigned `state` this Worker issued before issue #302, naming a chosen client. */
+function legacyState(clientId: unknown, redirectUri = "https://client.example.com/callback"): string {
+  return btoa(JSON.stringify({
     oauthRequest: {
       responseType: "code",
       clientId,
-      redirectUri: "https://client.example.com/callback",
+      redirectUri,
       scope: [],
       state: "synthetic-state",
       codeChallenge: "synthetic-challenge",
       codeChallengeMethod: "S256",
     },
-  })));
-  return callWorker(callback.toString());
+  }));
+}
+
+function base64urlJson(value: unknown): string {
+  return btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeTokenPayload(token: string): Record<string, any> {
+  return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
 }
 
 function serveDocument(url: string, fields: Record<string, unknown>, init?: ResponseInit): void {
@@ -288,40 +330,179 @@ describe("a third-party document", () => {
   });
 });
 
-describe("a callback whose state names the client", () => {
-  const uniform = {
-    error: "invalid_client",
-    error_description: "Client ID Metadata Document could not be resolved or is invalid",
-  };
+describe("the callback's state", () => {
+  const loopback = "http://127.0.0.1:53412/callback";
 
   it.each([
-    "https://192.0.2.1/metadata.json",
-    "https://localhost/metadata.json",
-    "https://user@client.example.com/metadata.json",
-    "https://client.example.com:8443/metadata.json",
-    "https://client.example.com/a/../metadata.json",
-  ])("never fetches %s, and does not spend the GitHub code either", async (clientId) => {
-    const response = await callbackWithState(clientId);
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual(uniform);
-    expect(outbound).toEqual([]);
-  });
-
-  it.each([
+    ["an IP-literal document URL", "https://192.0.2.1/metadata.json"],
+    ["a special-use document URL", "https://localhost/metadata.json"],
     ["an array", ["https://192.0.2.1/metadata.json"]],
-    ["an object", { toString: "https://192.0.2.1/metadata.json" }],
     ["a missing value", undefined],
-  ])("refuses %s as client_id without any fetch", async (_name, clientId) => {
-    const response = await callbackWithState(clientId);
+    ["a reachable document", THIRD_PARTY_ID],
+  ])("refuses the unsigned form naming %s, before any fetch or spending the GitHub code", async (_name, clientId) => {
+    serveDocument(THIRD_PARTY_ID, THIRD_PARTY_FIELDS);
+    const response = await callback(legacyState(clientId));
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual(uniform);
+    expect(await response.text()).toBe("Invalid state parameter");
     expect(outbound).toEqual([]);
   });
 
-  it("answers uniformly when a gate-passing document cannot be resolved", async () => {
-    const response = await callbackWithState(THIRD_PARTY_ID);
+  it("refuses a signed state whose request was altered", async () => {
+    const state = (await approveToGitHub(BRIDGE_CLIENT_ID, loopback)).searchParams.get("state")!;
+    const payload = decodeTokenPayload(state);
+    payload.r.redirectUri = "http://127.0.0.1:9/callback";
+    const [version, , mac] = state.split(".");
+    outbound.length = 0;
+    expect((await callback(`${version}.${base64urlJson(payload)}.${mac}`)).status).toBe(400);
+    expect(outbound).toEqual([]);
+  });
+
+  it("refuses a state signed for another browser", async () => {
+    const state = (await approveToGitHub(BRIDGE_CLIENT_ID, loopback)).searchParams.get("state")!;
+    outbound.length = 0;
+    browserCookie = null;
+    expect((await callback(state)).status).toBe(400);
+    await authorize(BRIDGE_CLIENT_ID, loopback); // the other browser now has a cookie of its own
+    outbound.length = 0;
+    expect((await callback(state)).status).toBe(400);
+    expect(outbound).toEqual([]);
+  });
+
+  it("refuses the consent page's token in place of the GitHub state", async () => {
+    const { token } = await openConsent(await authorize(BRIDGE_CLIENT_ID, loopback));
+    outbound.length = 0;
+    expect((await callback(token)).status).toBe(400);
+    expect(outbound).toEqual([]);
+  });
+
+  it("refuses a state and a consent token past their ten minutes", async () => {
+    const { token } = await openConsent(await authorize(BRIDGE_CLIENT_ID, loopback));
+    const state = (await approveToGitHub(BRIDGE_CLIENT_ID, loopback)).searchParams.get("state")!;
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 601_000);
+    outbound.length = 0;
+    expect((await decide(token, "approve")).status).toBe(400);
+    expect((await callback(state)).status).toBe(400);
+    expect(outbound).toEqual([]);
+  });
+
+  it("answers uniformly when the document can no longer be resolved at the callback", async () => {
+    serveDocument(THIRD_PARTY_ID, THIRD_PARTY_FIELDS);
+    const state = (await approveToGitHub(THIRD_PARTY_ID, "https://client.example.com/callback")).searchParams.get("state")!;
+    documentResponses.clear();
+    const response = await callback(state);
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual(uniform);
+    expect(await response.json()).toEqual({
+      error: "invalid_client",
+      error_description: "Client ID Metadata Document could not be resolved or is invalid",
+    });
+  });
+});
+
+describe("the consent step", () => {
+  const loopback = "http://127.0.0.1:53412/callback";
+
+  it("sends authorize to the consent page with a host-only browser cookie, not to GitHub", async () => {
+    const start = await authorize(BRIDGE_CLIENT_ID, loopback);
+    expect(start.status).toBe(302);
+    expect(new URL(start.headers.get("Location")!).pathname).toBe(CONSENT_PATH);
+    const cookie = start.headers.get("Set-Cookie")!;
+    expect(cookie.startsWith(`${BROWSER_COOKIE}=`)).toBe(true);
+    for (const attribute of ["Path=/", "Secure", "HttpOnly", "SameSite=Lax"]) expect(cookie).toContain(attribute);
+    expect(cookie).not.toContain("Domain");
+    expect(outbound.some((url) => url.includes("github.com"))).toBe(false);
+  });
+
+  it("stops an attacker's registered redirect at a page naming the attacker's host", async () => {
+    const attacker = "https://attacker.example/cb";
+    const clientId = await registerClient([attacker]);
+    const { page, html } = await openConsent(await authorize(clientId, attacker));
+    expect(page.status).toBe(200);
+    expect(html).toContain(`<dd class="host">attacker.example</dd>`);
+    expect(html).toContain("Approve only if you trust that site");
+    expect(html).toContain("Anyone can register a client, so its name proves nothing.");
+    expect(outbound.some((url) => url.includes("github.com"))).toBe(false);
+  });
+
+  it("names the client_id host of a document client, and warns on a loopback redirect", async () => {
+    const { page, html } = await openConsent(await authorize(BRIDGE_CLIENT_ID, loopback));
+    expect(html).toContain(`<dt>Client ID host</dt><dd class="host">rag.example.com</dd>`);
+    expect(html).toContain(`<dd class="host">127.0.0.1:53412</dd>`);
+    expect(html).toContain("This sends your authorization to a program running on this computer.");
+    expect(html).toContain("github-rag-mcp-cli");
+    const csp = page.headers.get("Content-Security-Policy")!;
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(page.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    expect(page.headers.get("Referrer-Policy")).toBe("no-referrer");
+  });
+
+  it("escapes a client name chosen to inject markup", async () => {
+    const response = await callWorker(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: `<script>alert(1)</script>"><img src=x>`,
+        redirect_uris: [loopback],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    const { client_id } = (await response.json()) as { client_id: string };
+    const { html } = await openConsent(await authorize(client_id, loopback));
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&#60;script&#62;alert(1)&#60;/script&#62;&#34;&#62;&#60;img src=x&#62;");
+  });
+
+  it("refuses the page and the decision in a browser without the cookie", async () => {
+    const start = await authorize(BRIDGE_CLIENT_ID, loopback);
+    const location = start.headers.get("Location")!;
+    const { token } = await openConsent(start);
+    browserCookie = null;
+    expect((await callWorker(location)).status).toBe(400);
+    // A cross-site form post carries no SameSite=Lax cookie, so this is its answer too.
+    const posted = await decide(token, "approve");
+    expect(posted.status).toBe(400);
+    expect(posted.headers.get("Location")).toBeNull();
+  });
+
+  it("refuses an altered consent token", async () => {
+    const { token } = await openConsent(await authorize(BRIDGE_CLIENT_ID, loopback));
+    const payload = decodeTokenPayload(token);
+    payload.r.redirectUri = "http://127.0.0.1:9/callback";
+    const [version, , mac] = token.split(".");
+    const altered = `${version}.${base64urlJson(payload)}.${mac}`;
+    expect((await callWorker(`${ORIGIN}${CONSENT_PATH}?request=${altered}`)).status).toBe(400);
+    expect((await decide(altered, "approve")).status).toBe(400);
+  });
+
+  it("sends a cancel back to the client as access_denied, with no code", async () => {
+    const { token } = await openConsent(await authorize(BRIDGE_CLIENT_ID, loopback));
+    const denied = await decide(token, "deny");
+    expect(denied.status).toBe(302);
+    const landed = new URL(denied.headers.get("Location")!);
+    expect(landed.origin + landed.pathname).toBe("http://127.0.0.1:53412/callback");
+    expect(landed.searchParams.get("error")).toBe("access_denied");
+    expect(landed.searchParams.get("state")).toBe("synthetic-state");
+    expect(landed.searchParams.has("code")).toBe(false);
+  });
+
+  it("lets two flows in one browser both complete", async () => {
+    const first = (await approveToGitHub(BRIDGE_CLIENT_ID, "http://127.0.0.1:50001/callback")).searchParams.get("state")!;
+    const second = (await approveToGitHub(BRIDGE_CLIENT_ID, "http://127.0.0.1:50002/callback")).searchParams.get("state")!;
+    expect(new URL((await callback(first)).headers.get("Location")!).port).toBe("50001");
+    expect(new URL((await callback(second)).headers.get("Location")!).port).toBe("50002");
+  });
+
+  it("answers a registered client's unknown or missing redirect URI with 400", async () => {
+    const clientId = await registerClient([loopback]);
+    expect((await authorize(clientId, "https://elsewhere.example/callback")).status).toBe(400);
+    expect((await authorize(clientId, "")).status).toBe(400);
+    expect((await authorize("", loopback)).status).toBe(400);
+  });
+
+  it("allows only GET and POST", async () => {
+    expect((await callWorker(`${ORIGIN}${CONSENT_PATH}`, { method: "PUT" })).status).toBe(405);
   });
 });
 
@@ -340,12 +521,14 @@ describe("the limit on fetches a caller can cause", () => {
 
   it("shares one count across authorize, callback and token", async () => {
     serveDocument(THIRD_PARTY_ID, THIRD_PARTY_FIELDS);
-    for (let i = 0; i < 4; i++) await authorize(THIRD_PARTY_ID, redirectUri);
-    for (let i = 0; i < 3; i++) await callbackWithState(THIRD_PARTY_ID);
+    // Only authorize counts on the way to a signed state; the consent page fetches nothing.
+    const states: string[] = [];
+    for (let i = 0; i < 4; i++) states.push((await approveToGitHub(THIRD_PARTY_ID, redirectUri)).searchParams.get("state")!);
+    for (let i = 0; i < 3; i++) expect((await callback(states[i])).status).toBe(302);
     for (let i = 0; i < 3; i++) await refresh(THIRD_PARTY_ID, "a:b:c");
     outbound.length = 0;
     expect((await refresh(THIRD_PARTY_ID, "a:b:c")).status).toBe(429);
-    expect((await callbackWithState(THIRD_PARTY_ID)).status).toBe(429);
+    expect((await callback(states[3])).status).toBe(429);
     expect((await authorize(THIRD_PARTY_ID, redirectUri)).status).toBe(429);
     expect(outbound).toEqual([]);
   });

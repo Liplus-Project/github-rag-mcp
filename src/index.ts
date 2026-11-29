@@ -11,7 +11,8 @@
  *
  * Routes (defaultHandler, no OAuth token required):
  *   POST /webhooks/github -- GitHub webhook receiver (IP allowlist + signature verification)
- *   GET /oauth/authorize  -- Start GitHub OAuth flow
+ *   GET /oauth/authorize  -- Validate the client's request, send the browser to the consent page
+ *   GET|POST /oauth/consent -- Show client and redirect URI host; an approval goes on to GitHub
  *   GET /oauth/callback   -- GitHub OAuth callback
  *   GET /oauth/client-metadata.json -- Client ID Metadata Document of the bridge
  *   POST /admin/reset-hashes?repo=owner/repo  -- Reset hashes and watermarks to trigger full re-embedding (requires GITHUB_TOKEN header)
@@ -35,12 +36,14 @@ import type { Env } from "./types.js";
 import {
   createOAuthProvider,
   handleAuthorize,
+  handleConsent,
   handleGitHubCallback,
   readGitHubProps,
   readOAuthHelpers,
   writeMcpProps,
 } from "./oauth.js";
 import { CLIENT_METADATA_PATH, handleClientMetadata } from "./client-metadata.js";
+import { CONSENT_PATH } from "./consent.js";
 import { handleScheduled, pollWiki } from "./poller.js";
 import { handleWebhook } from "./webhook.js";
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
@@ -626,9 +629,14 @@ const innerHandler: ExportedHandler<Env> = {
       return getMcpHandler(env)(request, env, ctx);
     }
 
-    // -- OAuth authorize (redirect to GitHub) --
+    // -- OAuth authorize (redirect to the consent page) --
     if (url.pathname === "/oauth/authorize") {
       return handleAuthorize(request, env, readOAuthHelpers(env));
+    }
+
+    // -- OAuth consent (page, then the user's decision; an approval goes to GitHub) --
+    if (url.pathname === CONSENT_PATH) {
+      return handleConsent(request, env);
     }
 
     // -- OAuth callback (GitHub redirects back here) --
