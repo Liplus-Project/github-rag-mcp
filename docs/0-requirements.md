@@ -617,7 +617,7 @@ Division of responsibility on a URL-form `client_id`:
 | 10 s timeout up to the response headers | library |
 | Bound on the whole fetch including the body: 15 s | Worker (`withClientMetadataDeadline`), on authorize, callback and token |
 | 10 calls per minute per `CF-Connecting-IP` across authorize, callback and token, then `429` with `Retry-After: 60` (`src/rate-limit.ts`). Calls naming the Worker's own document, a registered `client_id`, or a URL refused for its shape are not counted | Worker (`clientMetadataGate`) |
-| No userinfo, fragment, dot segment (`%2e` included), whitespace, control character or backslash; at most 2048 characters; default port only; host is a DNS name, not an IP literal, a single label or a special-use name. Nothing is fetched otherwise. Also applied at the callback, whose `client_id` comes from unsigned `state` | Worker (`isFetchableClientIdUrl`) |
+| No userinfo, fragment, dot segment (`%2e` included), whitespace, control character or backslash; at most 2048 characters; default port only; host is a DNS name, not an IP literal, a single label or a special-use name. Nothing is fetched otherwise. Also applied at the callback, before completion fetches the document again | Worker (`isFetchableClientIdUrl`) |
 | `client_name` present, `token_endpoint_auth_method` is `none`, `authorization_code` grant and `code` response type declared | Worker at authorize (`isUsableMetadataClient`) |
 | Any failure at authorize or callback answers `400 invalid_client` with one description, at the token endpoint `401 invalid_client`, so the endpoint does not report why a URL failed | Worker |
 | A grant is not revoked by a later login on the same document URL, since every installation shares it (`revokeExistingGrants: false`). A registered client keeps the default | Worker |
@@ -638,10 +638,6 @@ Known gaps in the library's fetch, none closable without replacing it:
   and `grant_types` is not enforced at the token endpoint.
 - A loopback redirect URI matches on any port (RFC 8252 section 7.3, also applied to
   `localhost`), which is looser than the exact match of draft section 4.2.
-
-Outside the fetch, and pre-existing: no consent screen shows the client's or redirect URI's
-host (draft section 8.5, MCP security considerations), and `state` is unsigned. The same holds
-for DCR, where anyone may register a redirect URI, so CIMD adds no new path (issue #302).
 
 The bridge's document is served by the Worker at `GET /oauth/client-metadata.json`, so
 its `client_id` is `<issuer origin>/oauth/client-metadata.json`. Compared with hosting it
@@ -668,6 +664,71 @@ The bridge selects a client as follows:
 
 A failed document fetch during refresh answers `invalid_client`, which the bridge handles
 as any failed refresh: a new browser flow, on which step 1 runs again.
+
+
+### Consent and signed state (issue #302)
+
+Anyone can register a redirect URI (DCR) or name one in a document (CIMD), and GitHub
+sends a user who has already authorized the GitHub App straight back to the callback
+without showing anything. Before this change, opening an `/oauth/authorize` link was
+therefore enough to deliver an authorization code to any registered redirect URI
+(reproduced on production on 2026-11-29, see the issue). The fix puts a page of this
+Worker between the request and GitHub, and binds `state` to the browser that saw it.
+
+Flow:
+
+1. `GET /oauth/authorize` validates the request as before: library parsing and, for a
+   URL-form `client_id`, the checks in the table above. No client, or a registered client
+   with an unknown or missing redirect URI, answers `400 invalid_request`. A valid request
+   answers `302` to `GET /oauth/consent?request=<token>`, never to GitHub.
+2. `GET /oauth/consent` shows the client name, marked as supplied by the client and not
+   verified; the `client_id` host for a URL-form client; and the redirect URI host, with
+   the full URI under it. A loopback redirect (`localhost`, `*.localhost`, `127.0.0.0/8`,
+   `[::1]`) carries a warning that the authorization goes to a program on this computer
+   (MCP 2026-07-28 security considerations, Localhost Redirect URI Risks; draft section
+   8.5). A web redirect carries a warning naming the host, and a non-http(s) scheme names
+   the scheme.
+3. `POST /oauth/consent` with `decision=approve` sends the browser to GitHub. Any other
+   decision redirects to the client's redirect URI with `error=access_denied` and the
+   client's `state` (RFC 6749 section 4.1.2.1), without a code.
+4. `GET /oauth/callback` accepts only a `state` signed at step 3 for the same browser. It
+   refuses anything else with `400 Invalid state parameter`, before the GitHub code is
+   spent.
+
+Token and binding:
+
+| Property | Value |
+|---|---|
+| Format | `v1.<base64url JSON payload>.<base64url HMAC-SHA256 over "v1.<payload>">` |
+| Key | HKDF-SHA256 from `GITHUB_CLIENT_SECRET`, info `github-rag-mcp oauth state v1`. No new secret. Rotating the GitHub client secret invalidates only flows in progress |
+| Payload | Kind (`consent` for the page's token, `github` for the GitHub `state`; neither is accepted as the other), SHA-256 of the browser cookie, expiry 10 minutes from each step, the parsed authorization request, and on the consent token the client name for display |
+| Browser cookie | `__Host-github-rag-mcp-oauth`, 32 random bytes, `Secure; HttpOnly; SameSite=Lax; Path=/`, `Max-Age=3600`, set again at each step. An existing value is reused, so concurrent flows in one browser all complete. `Lax`, because GitHub returns to the callback as a cross-site top-level GET |
+| Server-side state | None. Nothing is written before completion creates the grant |
+
+The consent page is served with `Content-Security-Policy: default-src 'none'; style-src
+'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`,
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`; the redirects of steps 1
+and 3 carry the last two as well. A cross-site form post carries no `SameSite=Lax`
+cookie and so fails the binding, and framing is refused against clickjacking.
+`form-action` is not set: browsers apply it to the redirect after the post, which goes
+to GitHub or to the client's redirect URI.
+
+Not covered:
+
+- A user who approves a page naming an attacker's host still sends the code there. The
+  page is the defense; the client name is chosen by the client and is labeled so.
+- Approval is asked on every authorization. No earlier approval of a client is remembered.
+- A flow in progress across the deploy carries the old unsigned `state` and is refused at
+  the callback once; signing in again works. Existing grants, tokens and registered
+  clients are unaffected.
+- The callback still applies the CIMD gate of the table above, because completion fetches
+  the document again and that fetch counts.
+
+Authorize still answers `302` to an accepted request, so the bridge's probe (step 1 of
+the client selection above) reads acceptance as before, and bridges already released keep
+selecting the document. The probe does not follow the redirect; it receives the cookie and
+discards it. Cancel on the consent page reaches the bridge as `error=access_denied`, which
+it reports as a failed authorization.
 
 ## Storage Rules
 

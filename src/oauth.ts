@@ -5,13 +5,18 @@
  * - RFC 8414 metadata discovery (/.well-known/oauth-authorization-server)
  * - RFC 7591 dynamic client registration (/oauth/register)
  * - Client ID Metadata Documents (URL-form client_id, see ./client-metadata.ts)
- * - Authorization code flow with PKCE (S256)
+ * - Authorization code flow with PKCE (S256), behind a consent page (./consent.ts)
  * - Token issuance and refresh (/oauth/token)
  * - GitHub App OAuth as upstream identity provider
  *
  * Pattern ported from github-webhook-mcp/worker/src/oauth.ts
  */
-import { OAuthProvider, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import {
+  OAuthProvider,
+  type AuthRequest,
+  type ClientInfo,
+  type OAuthHelpers,
+} from "@cloudflare/workers-oauth-provider";
 import {
   clientMetadataError,
   clientMetadataGate,
@@ -20,6 +25,19 @@ import {
   tokenRequestClientId,
   withClientMetadataDeadline,
 } from "./client-metadata.js";
+import {
+  CONSENT_PATH,
+  PAGE_SECURITY_HEADERS,
+  TOKEN_TTL_S,
+  bindingOf,
+  browserCookieHeader,
+  browserCookieValue,
+  invalidRequestPage,
+  readBrowserCookie,
+  renderConsentPage,
+  signToken,
+  verifyToken,
+} from "./consent.js";
 
 /** GitHub OAuth endpoints */
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
@@ -96,10 +114,10 @@ export function readOAuthHelpers(env: OAuthEnv): OAuthHelpers {
 /**
  * Handle the /oauth/authorize endpoint.
  *
- * This is the authorization endpoint referenced in OAuthProvider config.
- * It receives the parsed OAuth request from the MCP client, then redirects
- * the user to GitHub's OAuth authorize page. The state parameter carries
- * the original OAuth request so we can complete it after GitHub callback.
+ * Validates the MCP client's request, then sends the browser to this Worker's
+ * consent page (issue #302) rather than to GitHub. The request travels in a token
+ * signed for this browser's cookie, so nothing is stored. The answer to a valid
+ * request stays a 302, which is what the bridge's probe reads as acceptance.
  */
 export async function handleAuthorize(
   request: Request,
@@ -108,19 +126,19 @@ export async function handleAuthorize(
 ): Promise<Response> {
   const clientId = new URL(request.url).searchParams.get("client_id") ?? "";
   // A URL-form client_id is answered here: the library throws on a bad document,
-  // and that must not surface as an uncaught exception. Registered clients keep
-  // going through the unchanged path below.
-  let authRequest: Awaited<ReturnType<OAuthHelpers["parseAuthRequest"]>>;
+  // and that must not surface as an uncaught exception.
+  let authRequest: AuthRequest;
+  let client: ClientInfo | null;
   const refused = clientMetadataGate(request, clientId, 400);
   if (refused) return refused;
   if (isClientMetadataUrl(clientId)) {
     try {
-      authRequest = await withClientMetadataDeadline(
+      [authRequest, client] = await withClientMetadataDeadline(
         (async () => {
           const parsed = await oauthHelpers.parseAuthRequest(request);
-          const client = await oauthHelpers.lookupClient(clientId);
-          if (!isUsableMetadataClient(client)) throw new Error("Document lacks a required field");
-          return parsed;
+          const found = await oauthHelpers.lookupClient(clientId);
+          if (!isUsableMetadataClient(found)) throw new Error("Document lacks a required field");
+          return [parsed, found] as const;
         })(),
       );
     } catch (error) {
@@ -128,32 +146,115 @@ export async function handleAuthorize(
       return clientMetadataError(400);
     }
   } else {
-    authRequest = await oauthHelpers.parseAuthRequest(request);
+    try {
+      authRequest = await oauthHelpers.parseAuthRequest(request);
+      client = clientId ? await oauthHelpers.lookupClient(clientId) : null;
+    } catch {
+      return invalidAuthorizationRequest();
+    }
+  }
+  // The library checks the redirect URI only when one is given; the consent page
+  // has to name its host, and completion would refuse it later anyway.
+  if (!client || !authRequest.redirectUri) return invalidAuthorizationRequest();
+
+  const cookie = browserCookieValue(request);
+  const token = await signToken(env.GITHUB_CLIENT_SECRET, {
+    k: "consent",
+    b: await bindingOf(cookie),
+    e: Math.floor(Date.now() / 1000) + TOKEN_TTL_S,
+    r: authRequest,
+    ...(client.clientName ? { n: client.clientName } : {}),
+  });
+  const consentUrl = new URL(CONSENT_PATH, request.url);
+  consentUrl.searchParams.set("request", token);
+  return redirectWithCookie(consentUrl.toString(), cookie);
+}
+
+/**
+ * Handle /oauth/consent: GET shows the client and the redirect URI host, POST
+ * carries the user's decision. Only an approval reaches GitHub.
+ */
+export async function handleConsent(request: Request, env: OAuthEnv): Promise<Response> {
+  const cookie = readBrowserCookie(request);
+  if (request.method === "GET") {
+    const token = new URL(request.url).searchParams.get("request");
+    const payload = await verifyToken(env.GITHUB_CLIENT_SECRET, token, "consent", cookie);
+    if (!payload || !token) return invalidRequestPage();
+    return new Response(renderConsentPage(payload, token), {
+      headers: { ...PAGE_SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
   }
 
-  // Encode original OAuth request in state for the GitHub callback
-  const statePayload = JSON.stringify({
-    oauthRequest: authRequest,
-  });
-  const state = btoa(statePayload);
+  // A cross-site POST carries no SameSite=Lax cookie, so it fails the binding here.
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return invalidRequestPage();
+  }
+  const token = form.get("request");
+  const payload = await verifyToken(
+    env.GITHUB_CLIENT_SECRET,
+    typeof token === "string" ? token : null,
+    "consent",
+    cookie,
+  );
+  if (!payload || !cookie) return invalidRequestPage();
 
+  if (form.get("decision") !== "approve") {
+    // RFC 6749 section 4.1.2.1: the client learns of the refusal, and no code is issued.
+    const denied = new URL(payload.r.redirectUri);
+    denied.searchParams.set("error", "access_denied");
+    if (payload.r.state) denied.searchParams.set("state", payload.r.state);
+    return redirectWithCookie(denied.toString(), cookie);
+  }
+
+  const state = await signToken(env.GITHUB_CLIENT_SECRET, {
+    k: "github",
+    b: payload.b,
+    e: Math.floor(Date.now() / 1000) + TOKEN_TTL_S,
+    r: payload.r,
+  });
   const githubAuthUrl = new URL(GITHUB_AUTHORIZE_URL);
   githubAuthUrl.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
   // Redirect back to our /oauth/callback after GitHub auth
-  const callbackUrl = new URL("/oauth/callback", request.url).toString();
-  githubAuthUrl.searchParams.set("redirect_uri", callbackUrl);
+  githubAuthUrl.searchParams.set("redirect_uri", new URL("/oauth/callback", request.url).toString());
   githubAuthUrl.searchParams.set("state", state);
   // GitHub App OAuth: scope is empty (fine-grained permissions via App settings)
+  return redirectWithCookie(githubAuthUrl.toString(), cookie);
+}
 
-  return Response.redirect(githubAuthUrl.toString(), 302);
+/** Every step re-sets the browser cookie, so its lifetime runs from the latest step. */
+function redirectWithCookie(location: string, cookie: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: location,
+      "Set-Cookie": browserCookieHeader(cookie),
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+function invalidAuthorizationRequest(): Response {
+  return Response.json(
+    { error: "invalid_request", error_description: "Unknown client or redirect URI" },
+    { status: 400 },
+  );
 }
 
 /**
  * Handle the /oauth/callback endpoint.
  *
- * GitHub redirects here after the user authorizes. We exchange the code
- * for GitHub tokens, fetch the user profile, then complete the original
- * OAuth authorization by issuing our own authorization code.
+ * GitHub redirects here after the user authorizes. `state` must be one this
+ * Worker signed for this browser at the consent step; anything else is refused
+ * before the GitHub code is spent. We then exchange the code for GitHub tokens,
+ * fetch the user profile, and complete the original OAuth authorization by
+ * issuing our own authorization code.
  */
 export async function handleGitHubCallback(
   request: Request,
@@ -168,19 +269,15 @@ export async function handleGitHubCallback(
     return new Response("Missing code or state", { status: 400 });
   }
 
-  // Decode the original OAuth request from state
-  let stateData: { oauthRequest: Awaited<ReturnType<OAuthHelpers["parseAuthRequest"]>> };
-  try {
-    stateData = JSON.parse(atob(state));
-  } catch {
+  const stateData = await verifyToken(env.GITHUB_CLIENT_SECRET, state, "github", readBrowserCookie(request));
+  if (!stateData) {
     return new Response("Invalid state parameter", { status: 400 });
   }
+  const oauthRequest = stateData.r;
 
-  // `state` is unsigned, so its client_id is as caller-chosen as authorize's and
-  // goes through the same gate, before the GitHub code is spent. A non-string would
-  // reach the library's URL check and fetch stringified, past this gate's reading.
-  const clientId: unknown = stateData?.oauthRequest?.clientId;
-  if (typeof clientId !== "string") return clientMetadataError(400);
+  // The signed client_id passed this gate at authorize. It is asked again because
+  // completion fetches the document once more, and that fetch counts.
+  const clientId = oauthRequest.clientId;
   const refused = clientMetadataGate(request, clientId, 400);
   if (refused) return refused;
 
@@ -238,12 +335,12 @@ export async function handleGitHubCallback(
 
   const metadataClient = isClientMetadataUrl(clientId);
   const completion = oauthHelpers.completeAuthorization({
-    request: stateData.oauthRequest,
+    request: oauthRequest,
     userId: String(user.id),
     metadata: {
       label: `GitHub: ${user.login}`,
     },
-    scope: stateData.oauthRequest.scope,
+    scope: oauthRequest.scope,
     props,
     // One document URL is shared by every installation of a client, so revoking
     // "this user's grants for this client" would sign the user out elsewhere. A

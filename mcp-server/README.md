@@ -122,7 +122,11 @@ The `type` filter accepts: `issue`, `pull_request`, `release`, `doc`, `wiki_doc`
    Otherwise it performs Dynamic Client Registration (RFC 7591) if no compatible client
    is cached for the current localhost callback URIs. It then opens the browser to the
    Worker's authorization endpoint.
-4. After you approve, the Worker redirects to `http://127.0.0.1:<port>/callback` with an authorization code.
+4. The Worker first shows a consent page naming the client and where the authorization
+   goes (`127.0.0.1:<port>`, with a warning that this is a program on your computer).
+   Approve only if you just started this from the proxy. After you approve there, and on
+   GitHub if it asks, the Worker redirects to `http://127.0.0.1:<port>/callback` with an
+   authorization code. Cancel ends the flow as an authorization failure.
 5. The proxy exchanges the code for tokens (PKCE S256) and saves them before the
    browser shows success. Exchange or storage failures show an authorization failure.
 6. Subsequent calls read shared token storage, including another process's updates,

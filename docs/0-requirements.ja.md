@@ -611,7 +611,7 @@ URL 形式の `client_id` に対する担当の分担:
 | 応答ヘッダーまでの 10 秒 timeout | ライブラリ |
 | 本文を含む取得全体の上限 15 秒 | Worker（`withClientMetadataDeadline`）。authorize、callback、token |
 | authorize、callback、token を合わせて `CF-Connecting-IP` ごとに 1 分 10 回。超えると `429` と `Retry-After: 60`（`src/rate-limit.ts`）。Worker 自身の文書、登録済み `client_id`、形式で拒否した URL は数えない | Worker（`clientMetadataGate`） |
-| userinfo、fragment、dot segment（`%2e` を含む）、空白、制御文字、バックスラッシュを含まないこと。2048 文字以下。既定 port のみ。host は DNS 名で、IP literal、単一ラベル、特殊用途名ではないこと。満たさなければ取得しない。`client_id` を署名なしの `state` から得る callback にも適用する | Worker（`isFetchableClientIdUrl`） |
+| userinfo、fragment、dot segment（`%2e` を含む）、空白、制御文字、バックスラッシュを含まないこと。2048 文字以下。既定 port のみ。host は DNS 名で、IP literal、単一ラベル、特殊用途名ではないこと。満たさなければ取得しない。callback でも、完了処理が文書をもう一度取得する前に適用する | Worker（`isFetchableClientIdUrl`） |
 | `client_name` があること、`token_endpoint_auth_method` が `none`、`authorization_code` と `code` を宣言していること | authorize で Worker（`isUsableMetadataClient`） |
 | 失敗は理由によらず authorize と callback で `400 invalid_client`、token で `401 invalid_client`、説明文は一律。URL が失敗した理由を返さない | Worker |
 | 同じ文書 URL への後からのログインで既存 grant を取り消さない。全インストールが同じ URL を共有するため（`revokeExistingGrants: false`）。登録済み client は既定のまま | Worker |
@@ -625,8 +625,6 @@ URL 形式の `client_id` に対する担当の分担:
 - cache は `cf.cacheEverything` で、有効な文書に限らない（draft §5.2 はエラーと不正な文書の cache を禁じる）。修正した文書の反映が cache の寿命まで遅れることがある。
 - Content-Type を確認しない。文書の `client_secret` は拒否せず無視する。`grant_types` は token endpoint で強制しない。
 - loopback の redirect URI は任意の port で一致する（RFC 8252 §7.3、`localhost` にも適用）。draft §4.2 の完全一致より緩い。
-
-取得の外にある既存の問題: client や redirect URI の host を見せる同意画面が無く（draft §8.5、MCP security considerations）、`state` に署名が無い。誰でも redirect URI を登録できる DCR も同じなので、CIMD で新しい経路は増えない（issue #302）。
 
 ブリッジ用の文書は Worker 自身が `GET /oauth/client-metadata.json` で配信し、`client_id` は
 `<issuer の origin>/oauth/client-metadata.json` になる。リポジトリや GitHub Pages に置く案と
@@ -651,6 +649,63 @@ ephemeral port で待つので静的な文書には列挙できず、`localhost`
 
 refresh 中に文書の取得に失敗すると `invalid_client` が返り、ブリッジは他の refresh 失敗と同じく
 新しい browser flow に進む。そこで手順 1 がもう一度走る。
+
+
+### 同意画面と署名付き state（issue #302）
+
+redirect URI は誰でも登録でき（DCR）、文書に書ける（CIMD）。GitHub App を認可済みの利用者は、
+GitHub が何も表示せずに callback へ戻す。このため変更前は、`/oauth/authorize` の URL を開くだけで、
+登録された任意の redirect URI に認可 code が渡った（2026-11-29 に本番で再現。issue を参照）。
+修正では、要求と GitHub の間にこの Worker のページを置き、`state` をそれを見たブラウザーに束縛する。
+
+流れ:
+
+1. `GET /oauth/authorize` はこれまでどおり要求を検証する。ライブラリの解析と、URL 形式の
+   `client_id` には上の表の確認。client が無い、または登録済み client の redirect URI が未知か
+   未指定なら `400 invalid_request`。有効な要求には `GET /oauth/consent?request=<token>` への
+   `302` を返し、GitHub へは送らない。
+2. `GET /oauth/consent` は、client 名（client の申告で未確認と明示）、URL 形式の client なら
+   `client_id` の host、redirect URI の host とその下に URI 全体を表示する。loopback の
+   redirect（`localhost`、`*.localhost`、`127.0.0.0/8`、`[::1]`）には、認可がこのコンピューター上の
+   プログラムに渡るという警告を付ける（MCP 2026-07-28 security considerations の Localhost
+   Redirect URI Risks、draft §8.5）。web の redirect には host を名指しする警告を、http(s) 以外の
+   scheme には scheme を示す。
+3. `POST /oauth/consent` は `decision=approve` のときだけブラウザーを GitHub へ送る。それ以外は
+   client の redirect URI へ `error=access_denied` と client の `state` を付けて戻し（RFC 6749
+   §4.1.2.1）、code は出さない。
+4. `GET /oauth/callback` は、手順 3 で同じブラウザー向けに署名した `state` だけを受け付ける。
+   それ以外は GitHub の code を使う前に `400 Invalid state parameter` で拒否する。
+
+token と束縛:
+
+| 項目 | 値 |
+|---|---|
+| 形式 | `v1.<base64url の JSON payload>.<"v1.<payload>" の HMAC-SHA256 を base64url>` |
+| 鍵 | `GITHUB_CLIENT_SECRET` から HKDF-SHA256、info は `github-rag-mcp oauth state v1`。新しい secret は要らない。GitHub の client secret を入れ替えると、進行中の flow だけが無効になる |
+| payload | 種別（ページの token は `consent`、GitHub の `state` は `github`。互いの代わりには通らない）、ブラウザー cookie の SHA-256、各手順から 10 分の期限、解析済みの認可要求、同意 token には表示用の client 名 |
+| ブラウザー cookie | `__Host-github-rag-mcp-oauth`、32 バイトの乱数、`Secure; HttpOnly; SameSite=Lax; Path=/`、`Max-Age=3600`、手順ごとに再設定。既存の値は使い回すので、同じブラウザーで並行する flow はどれも完了する。`Lax` なのは、GitHub が callback へ cross-site の top-level GET で戻すため |
+| サーバー側の状態 | 無い。完了で grant を作るまで何も書かない |
+
+同意画面は `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';
+frame-ancestors 'none'; base-uri 'none'`、`X-Frame-Options: DENY`、`Cache-Control: no-store`、
+`Referrer-Policy: no-referrer` を付けて返す。手順 1 と 3 の redirect にも後ろの 2 つを付ける。
+cross-site の form 送信には `SameSite=Lax` の cookie が付かないので束縛で落ち、clickjacking には
+埋め込みの拒否で備える。`form-action` は付けない。ブラウザーは送信後の redirect にも適用し、その
+行き先は GitHub か client の redirect URI だからである。
+
+範囲外:
+
+- 攻撃者の host を示したページで利用者が承認すれば、code はそこへ渡る。防御はこのページであり、
+  client 名は client が選ぶものなので、そう明示している。
+- 承認は認可のたびに求める。以前の承認は覚えない。
+- デプロイをまたいで進行中の flow は旧来の署名なし `state` を持つので、callback で一度拒否される。
+  もう一度サインインすれば通る。既存の grant、token、登録済み client には影響しない。
+- callback は引き続き上の表の CIMD gate を通す。完了処理が文書をもう一度取得し、その取得も数えるため。
+
+authorize は受け付けた要求に引き続き `302` を返すので、ブリッジの事前確認（上の client の選び方の
+手順 1）はこれまでどおり受理を読み取り、公開済みのブリッジも文書を選び続ける。事前確認は redirect を
+追わず、cookie は受け取って捨てる。同意画面のキャンセルは `error=access_denied` としてブリッジに届き、
+ブリッジは認可の失敗として報告する。
 
 ## Storage Rules
 
