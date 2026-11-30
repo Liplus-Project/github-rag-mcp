@@ -277,31 +277,21 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 
 ## Repository Structure
 
-```text
-src/
-  index.ts
-  mcp.ts
-  oauth.ts
-  webhook.ts
-  pipeline.ts
-  github-ip.ts
-  poller.ts
-  store.ts
-  types.ts
-docs/
-  0-requirements.md
-  0-requirements.ja.md
-  1-memory-philosophy.md
-  1-memory-philosophy.ja.md
-  installation.md
-  installation.ja.md
-mcp-server/
-wrangler.toml
-```
+- `src/` — Cloudflare Worker の実装と、そのテスト
+  - `src/pipeline/` — 取り込みと embedding の pipeline（資料の種類ごと）
+- `mcp-server/` — クライアントを Worker につなぐローカル MCP ブリッジのパッケージ
+- `migrations/` — D1 schema の migration
+- `docs/` — 要求仕様、各仕様、評価記録、導入手順
+- `scripts/` — ツール契約の生成、リリース版数の同期、評価用のスクリプト
+- `experiments/` — 評価の固定入力と、記録した結果
 
 ## Related
 
 - [Liplus-Project/github-webhook-mcp](https://github.com/Liplus-Project/github-webhook-mcp)
 - [Liplus-Project/liplus-language](https://github.com/Liplus-Project/liplus-language)
+
+doc/wiki の全文 sparse source の準備は、既定で無効の運用者向け基盤で、通常の検索からは独立しています。[保存契約と有界の plan/apply 手順](docs/6-full-sparse-sources.ja.md)を参照してください。運用者による準備と有効化より先に migration 0009 を適用します。既定で無効のままの ingest と検索は、0009 がなくても使えます。
+
+2つの sparse 運用者向け endpoint は、既存の Worker secret `GITHUB_TOKEN` を `GITHUB_TOKEN` ヘッダーに要求します（完全一致）。secret が未設定または空なら 401 を返し、専用 token と Authorization bearer の資格情報は拒否します。secret の追加登録は不要です。
 
 Worker 自身の GitHub 読み取りは、組織所有の GitHub App の秘密鍵を `GITHUB_APP_PRIVATE_KEY` に登録するとそのインストールトークンを使い、登録するまでは `GITHUB_TOKEN` を使う。手順は[設定手順](docs/installation.ja.md#worker-の-github-読み取り用の-github-app)を参照。
