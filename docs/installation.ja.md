@@ -164,6 +164,8 @@ echo "<webhook-secret>" | wrangler secret put GITHUB_WEBHOOK_SECRET
    Get-Content -Raw path\to\downloaded.private-key.pem | npx wrangler secret put GITHUB_APP_PRIVATE_KEY
    ```
 
+   最新の Worker version が deploy されていない間は `wrangler secret put` が拒否される。未マージのブランチのビルドでも起きる。先に main を deploy してから、もう一度実行する。
+
 5. ダウンロードしたファイルを削除する。
 6. `npx wrangler tail` で次の cron を見る。`GitHub App installation token unavailable` と `401` が出ず、watermark が進むことを確認する。
 

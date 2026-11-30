@@ -164,6 +164,8 @@ A personal token stops working when its owner loses access. To read GitHub as th
    Get-Content -Raw path\to\downloaded.private-key.pem | npx wrangler secret put GITHUB_APP_PRIVATE_KEY
    ```
 
+   `wrangler secret put` refuses while the newest Worker version is not the deployed one, which a build of an unmerged branch can cause. Deploy the main branch first, then run it again.
+
 5. Delete the downloaded file.
 6. Watch the next crons with `npx wrangler tail`: no `GitHub App installation token unavailable` and no `401`, and the watermarks advance.
 
