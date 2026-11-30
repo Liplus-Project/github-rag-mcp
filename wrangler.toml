@@ -78,10 +78,20 @@ crons = ["0 * * * *", "15 * * * *", "30 * * * *", "45 * * * *"]
 # Required secrets (set via `wrangler secret put <NAME>`):
 # GITHUB_CLIENT_ID      — GitHub App OAuth client ID
 # GITHUB_CLIENT_SECRET   — GitHub App OAuth client secret
-# GITHUB_TOKEN           — GitHub token for API polling and admin authentication (PAT or installation token)
+# GITHUB_TOKEN           — admin endpoint authentication (GITHUB_TOKEN header); also the
+#                          GitHub read token while GITHUB_APP_PRIVATE_KEY is not registered
+# GITHUB_WEBHOOK_SECRET  — webhook signature verification
+# Optional secret:
+# GITHUB_APP_PRIVATE_KEY — private key (PEM) of the GitHub App named in [vars]. Registering it
+#                          switches GitHub reads to that App's installation token, with no
+#                          fallback to GITHUB_TOKEN. Procedure: docs/installation.md, section 5.
 
 # Environment variables
 [vars]
+# Organization-owned GitHub App whose installation token reads GitHub (issue #309).
+# Neither ID is secret. Unused until GITHUB_APP_PRIVATE_KEY is registered.
+GITHUB_APP_ID = "4647596"
+GITHUB_APP_INSTALLATION_ID = "154897577"
 # Default-off ingest works before 0009. Migration and bounded preparation precede enable.
 DOC_SPARSE_CONTEXT_ENABLED = "false"
 POLL_REPOS = "Liplus-Project/github-webhook-mcp,Liplus-Project/github-rag-mcp,Liplus-Project/liplus-desktop,Liplus-Project/liplus-language,Liplus-Project/dipper_ai,Liplus-Project/neuron-graph-rag,Liplus-Project/pullcept"

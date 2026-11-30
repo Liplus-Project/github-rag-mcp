@@ -228,8 +228,16 @@ export interface Env extends OAuthEnv {
   /** Full doc/wiki sparse ownership; enabled only by the literal "true", default off. */
   DOC_SPARSE_CONTEXT_ENABLED?: string;
   AI: Ai;
-  /** GitHub personal access token or installation token for API access (set via `wrangler secret put`) */
+  /** Value the admin endpoints match against their `GITHUB_TOKEN` header. Also the GitHub
+   *  read token while `GITHUB_APP_PRIVATE_KEY` is not registered (`wrangler secret put`). */
   GITHUB_TOKEN: string;
+  /** GitHub App ID whose installation token reads GitHub (not secret, `[vars]`). */
+  GITHUB_APP_ID?: string;
+  /** Installation ID of that App on the organization (not secret, `[vars]`). */
+  GITHUB_APP_INSTALLATION_ID?: string;
+  /** That App's private key in PEM form (`wrangler secret put`). Registering it switches
+   *  GitHub reads to the installation token — see `./github-app-auth.ts`. */
+  GITHUB_APP_PRIVATE_KEY?: string;
   /** Comma-separated list of repos to poll, e.g. "owner/repo1,owner/repo2" */
   POLL_REPOS: string;
   /** GitHub webhook secret for HMAC-SHA256 signature verification (set via `wrangler secret put`) */

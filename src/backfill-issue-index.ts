@@ -25,6 +25,7 @@
  */
 
 import type { Env } from "./types.js";
+import { githubReadToken } from "./github-app-auth.js";
 import { processAndUpsertIssue, type GitHubIssueData } from "./pipeline.js";
 
 /**
@@ -42,7 +43,8 @@ import { processAndUpsertIssue, type GitHubIssueData } from "./pipeline.js";
  *
  * The 24 / 25 boundary is what the cost is read off. With a 1000-subrequest
  * invocation budget, per-candidate cost `c`, and per-call fixed cost `O`
- * (`fetchHighestItemNumber` plus the scan-chunk D1 queries):
+ * (`fetchHighestItemNumber` plus the scan-chunk D1 queries; since issue #309 also
+ * at most one App installation token request, within the range of `O` below):
  *
  *   24c + O <= 1000 < 25c + O   =>   c ≈ 40  (39.2 .. 41.7 for O in 0..20)
  *
@@ -244,7 +246,7 @@ export async function backfillIssueIndex(
   const limit = options.limit ?? DEFAULT_INDEX_BACKFILL_LIMIT;
   const cursor = options.cursor ?? 0;
 
-  const maxNumber = await fetchHighestItemNumber(repo, env.GITHUB_TOKEN);
+  const maxNumber = await fetchHighestItemNumber(repo, await githubReadToken(env));
 
   // Collect candidates chunk by chunk. A dry run spends no fetch budget, so it
   // measures the whole scan range instead of stopping at `limit`.
@@ -283,7 +285,7 @@ export async function backfillIssueIndex(
 
     for (const number of candidates) {
       attempted++;
-      const item = await fetchItem(repo, env.GITHUB_TOKEN, number);
+      const item = await fetchItem(repo, await githubReadToken(env), number);
       if (item === null) {
         absent++;
         continue;

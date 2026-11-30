@@ -26,6 +26,7 @@
  */
 
 import type { Env } from "./types.js";
+import { githubReadToken } from "./github-app-auth.js";
 import { listRepoDocPaths } from "./poller.js";
 import { fitsVectorizeIdCap, legacyDocVectorId } from "./pipeline/legacy-vector-id.js";
 
@@ -138,7 +139,7 @@ export async function purgeLegacyDocVectors(
   const cursor = options.cursor ?? 0;
   const explicitPaths = options.paths ?? [];
 
-  const tree = await listRepoDocPaths(repo, env.GITHUB_TOKEN);
+  const tree = await listRepoDocPaths(repo, await githubReadToken(env));
   const { ids, skippedOversize } = buildCandidates(repo, tree.paths, explicitPaths);
 
   const slice = ids.slice(cursor, cursor + limit);

@@ -308,3 +308,5 @@ wrangler.toml
 Doc/wiki full sparse source preparation is a default-off operator foundation, independent of normal search. See the [storage contract and bounded plan/apply procedure](docs/6-full-sparse-sources.ja.md). Migration 0009 precedes operator preparation and enable; default-off ingest/search remains usable without it.
 
 The two sparse operator endpoints require the existing Worker `GITHUB_TOKEN` secret in the `GITHUB_TOKEN` header (exact match). Unset or empty secrets return 401; dedicated tokens and Authorization bearer credentials are rejected. No additional secret provisioning is required.
+
+The Worker's own GitHub reads use the installation token of an organization-owned GitHub App once its private key is registered as `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_TOKEN` until then. See [the setup steps](docs/installation.md#github-app-for-the-workers-github-reads).

@@ -145,6 +145,34 @@ echo "<github-token>" | wrangler secret put GITHUB_TOKEN
 echo "<webhook-secret>" | wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
+`GITHUB_TOKEN` は管理 endpoint の認証に使う。次の GitHub App を設定するまでは、Worker が GitHub を読む token も兼ねる。
+
+### Worker の GitHub 読み取り用の GitHub App
+
+個人の token は、その人がアクセスを失うと使えなくなる。組織として GitHub を読むには、組織が所有する GitHub App のインストールトークンを使う。次の手順は人が行う。秘密鍵を chat、issue、commit、`[vars]` に置かない。
+
+1. 組織所有の App の設定画面で、4 章の読み取り権限があることと、組織に install 済みであることを確認する。
+2. `wrangler.toml` の `[vars]` に `GITHUB_APP_ID` と `GITHUB_APP_INSTALLATION_ID` を設定して deploy する。どちらも秘密ではない。リポジトリには Liplus-Project の deployment の値（App `liplus-rag-mcp-org`）が入っているので、自分の deployment では置き換える。installation ID は、install の設定画面の URL の末尾の数字。
+3. App の設定画面の **Private keys** で **Generate a private key** を押す。`.pem` ファイルがダウンロードされる。変換は要らない。
+4. リポジトリのルートで、そのファイルを Worker secret に登録する。対話入力は 1 行しか受け取らないので、ファイルを渡す。
+
+   ```bash
+   npx wrangler secret put GITHUB_APP_PRIVATE_KEY < path/to/downloaded.private-key.pem
+   ```
+
+   ```powershell
+   Get-Content -Raw path\to\downloaded.private-key.pem | npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+   ```
+
+   最新の Worker version が deploy されていない間は `wrangler secret put` が拒否される。未マージのブランチのビルドでも起きる。先に main を deploy してから、もう一度実行する。
+
+5. ダウンロードしたファイルを削除する。
+6. `npx wrangler tail` で次の cron を見る。`GitHub App installation token unavailable` と `401` が出ず、watermark が進むことを確認する。
+
+登録した時点から、GitHub の読み取りはインストールトークンだけを使う。取得できないときは読み取りが失敗して理由がログに出る。`GITHUB_TOKEN` には切り替わらない。`GITHUB_TOKEN` に戻すには `npx wrangler secret delete GITHUB_APP_PRIVATE_KEY` を実行する。
+
+install で選ばれていない公開リポジトリが読めない場合（ログに 404 か 403）は、install の対象リポジトリに追加する。
+
 ## 6. Variable を設定
 
 `POLL_REPOS` に comma-separated list で repository を設定する。
@@ -498,7 +526,11 @@ release の `published` event、metadata 同期、public 公開、prerelease の
 
 ### `GITHUB_TOKEN not configured`
 
-worker secret が未設定、または値が誤っている。
+GitHub を読むための worker secret（`GITHUB_APP_PRIVATE_KEY`、`GITHUB_TOKEN`）がどちらも未設定である。
+
+### `GitHub App installation token unavailable`
+
+`GITHUB_APP_PRIVATE_KEY` は登録済みだが、token を取得できなかった。行の残りが理由を示す。鍵が読めない、`GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` がない、または GitHub の応答（401: 鍵がその App のものではないか削除済み、404: installation ID が違う、403: install が停止中）。
 
 ### `POLL_REPOS not configured`
 
@@ -506,7 +538,7 @@ plain-text variable が未設定である。
 
 ### GitHub API 401 / 403
 
-token が失効しているか、必要な scope が不足している。
+使用中の token が失効しているか、権限または対象リポジトリが足りない。`GITHUB_APP_PRIVATE_KEY` が登録済みなら App の install を、未登録なら `GITHUB_TOKEN` を確認する。
 
 ### OAuth callback fails
 
@@ -521,4 +553,4 @@ GitHub App の callback URL が worker 側 URL と完全一致していない。
 
 operator 経路と enable より先に migration 0009 を適用し（既定 off の ingest・検索は新 schema 不要）、準備中は `DOC_SPARSE_CONTEXT_ENABLED="false"` を保つ。認証済み `POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc` は plan が既定。計画と Time Travel bookmark と復旧の影響対象を確認した後（2026-10-13 の full export は FTS/virtual table 未対応で失敗、restore 未実行）だけ `apply=true` を指定する。1 回は最大 10 資料・decoded source 1 MiB、返る `next_cursor` を `cursor` に渡し、競合・error を確認する。wiki は `type=wiki_doc` で別処理。`POST /admin/doc-sparse-stats?repo=owner/repo&type=doc` で索引済み prefix owner の coverage を観察する。[完全な契約](6-full-sparse-sources.ja.md)に予算と rollout 境界を固定している。embedding と検索応答は変わらない。
 
-この 2 経路には既存 Worker secret と同じ値を `GITHUB_TOKEN` ヘッダで送る。完全一致のみを受け入れ、secret が未設定・空なら401。専用 token と Authorization bearer は認証に使わない。追加の secret provision は不要。source 取得は従来の `GITHUB_TOKEN` を使い、既存 admin 経路は変えない。secret の値を設定ファイルや chat に置かない。
+この 2 経路には既存 Worker secret と同じ値を `GITHUB_TOKEN` ヘッダで送る。完全一致のみを受け入れ、secret が未設定・空なら401。専用 token と Authorization bearer は認証に使わない。追加の secret provision は不要。source 取得は Worker の GitHub 読み取り token（5 章）を使い、既存 admin 経路は変えない。secret の値を設定ファイルや chat に置かない。

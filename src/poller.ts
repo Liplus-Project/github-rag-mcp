@@ -1,5 +1,6 @@
 import { docSparseEnabled } from "./doc-sparse.js";
 import { fetchDocBlob } from "./backfill-doc-sparse.js";
+import { githubReadToken, hasGitHubReadCredential } from "./github-app-auth.js";
 /**
  * Cron Poller — scheduled handler for GitHub issue/PR polling and embedding pipeline.
  *
@@ -97,7 +98,9 @@ const MAX_COMMENTS_EMBEDDED_PER_REPO = 30;
  *      (Vectorize embed + D1 FTS upsert + Workers AI + Store DO calls), so
  *      5 repos × 30 fetches × ~3-5 subrequests easily blows past 1000.
  *    - Lowered to 10: worst-case 5 × 10 = 50 fetches × ~5 subrequests ≈ 250,
- *      leaving headroom for per-parent overhead and other pollers. */
+ *      leaving headroom for per-parent overhead and other pollers.
+ *    - Issue #309 adds at most 1 per invocation (not per fetch) for the App
+ *      installation token. */
 const MAX_COMMENT_FETCHES_PER_REPO_PER_RUN = 10;
 
 /** Maximum number of doc-file content fetches the docs poller issues per repo
@@ -136,8 +139,9 @@ export const MAX_DOC_FETCHES_PER_REPO_PER_RUN = 10;
  *
  *  Numeric design: 5 deletes x 3 subrequests x 5 repos = 75 subrequests for the
  *  reap, on top of the ~250 the docs fetch cap already allows. Together with
- *  pollRepo and pollReleases the LIGHT_CRON worst case stays around 825, inside
- *  the 1000 ceiling.
+ *  pollRepo, pollReleases, and the one App installation token request an
+ *  invocation may make (issue #309), the LIGHT_CRON worst case stays around 826,
+ *  inside the 1000 ceiling.
  *
  *  Remaining deletions are reaped next run: a reaped doc's store row is gone, so
  *  the leftover set only shrinks and the drain is monotonic. The tree ETag is
@@ -199,7 +203,8 @@ const MAX_DIFF_COMMITS_BACKWARD_PER_RUN = 5;
  *  had all three of its embed batches rejected with `Too many subrequests by
  *  single Worker invocation` while the repos ahead of it in the loop indexed
  *  normally (issue #238). 900 of the 1000 leaves the margin for the dispatch
- *  itself and for the estimates below coming in low.
+ *  itself — including the one App installation token request it may make (issue
+ *  #309) — and for the estimates below coming in low.
  *
  *  This constant is the diff path's declared share. `diffFileBudgetPerPhase`
  *  turns it into the per-phase file cap; nothing else reads it. */
@@ -616,7 +621,7 @@ export async function pollRepo(
   // Fetch issues from GitHub API (with per-run page cap and conditional request)
   const { issues, capped, notModified, responseEtag } = await fetchAllIssues(
     repo,
-    env.GITHUB_TOKEN,
+    await githubReadToken(env),
     since,
     MAX_PAGES_PER_RUN,
     storedEtag,
@@ -780,7 +785,7 @@ export async function pollReleases(
     `Polling releases for ${repo}${storedEtag ? " (with ETag)" : ""}`,
   );
 
-  const result = await fetchReleases(repo, env.GITHUB_TOKEN, storedEtag);
+  const result = await fetchReleases(repo, await githubReadToken(env), storedEtag);
 
   if (result === NOT_MODIFIED) {
     console.log(`${repo} releases: 304 Not Modified — no changes`);
@@ -1076,7 +1081,7 @@ export async function pollDocs(
   );
 
   // Fetch repo tree via Trees API with conditional request
-  const result = await fetchRepoTree(repo, env.GITHUB_TOKEN, "HEAD", storedEtag);
+  const result = await fetchRepoTree(repo, await githubReadToken(env), "HEAD", storedEtag);
 
   if (result === NOT_MODIFIED) {
     console.log(`${repo} docs: 304 Not Modified — no changes`);
@@ -1162,8 +1167,8 @@ export async function pollDocs(
       // Fetch file content
       fetchesIssued++;
       const content = docSparseEnabled(env)
-        ? await fetchDocBlob(repo, entry.sha, env.GITHUB_TOKEN)
-        : await fetchFileContent(repo, entry.path, env.GITHUB_TOKEN);
+        ? await fetchDocBlob(repo, entry.sha, await githubReadToken(env))
+        : await fetchFileContent(repo, entry.path, await githubReadToken(env));
 
       const result = await processAndUpsertDoc(env, storeStub, repo, entry.path, content, entry.sha);
 
@@ -2663,7 +2668,7 @@ async function pollComments(
     // Top-level comments (issues and PRs both route through /issues/{N}/comments)
     try {
       fetchesIssued++;
-      const comments = await fetchIssueComments(repo, parent.number, env.GITHUB_TOKEN);
+      const comments = await fetchIssueComments(repo, parent.number, await githubReadToken(env));
       for (const c of comments) {
         if (!embedBudget()) break;
         const result = await ingestIssueComment(env, storeStub, repo, parent.number, c);
@@ -2690,7 +2695,7 @@ async function pollComments(
 
     try {
       fetchesIssued++;
-      const reviews = await fetchPRReviews(repo, parent.number, env.GITHUB_TOKEN);
+      const reviews = await fetchPRReviews(repo, parent.number, await githubReadToken(env));
       for (const r of reviews) {
         if (!embedBudget()) break;
         const result = await ingestPRReview(env, storeStub, repo, parent.number, r);
@@ -2714,7 +2719,7 @@ async function pollComments(
 
     try {
       fetchesIssued++;
-      const inline = await fetchPRReviewComments(repo, parent.number, env.GITHUB_TOKEN);
+      const inline = await fetchPRReviewComments(repo, parent.number, await githubReadToken(env));
       for (const rc of inline) {
         if (!embedBudget()) break;
         const result = await ingestPRReviewComment(env, storeStub, repo, parent.number, rc);
@@ -3059,7 +3064,7 @@ async function ingestCommitDiff(
 ): Promise<DiffCommitOutcome> {
   const date = commitDateOf(summary);
   try {
-    const detail = await fetchCommitDetail(repo, summary.sha, env.GITHUB_TOKEN);
+    const detail = await fetchCommitDetail(repo, summary.sha, await githubReadToken(env));
 
     // Only a commit that cannot fit the budget needs the resume set, and the test
     // uses the raw file count — an upper bound on the indexable ones — so a commit
@@ -3170,7 +3175,7 @@ async function runForwardDiffPhase(
   try {
     window = await enumerateForwardWindow(
       repo,
-      env.GITHUB_TOKEN,
+      await githubReadToken(env),
       since,
       pollStartTime,
     );
@@ -3271,7 +3276,7 @@ async function runBackfillDiffPhase(
 
   let commits: GitHubCommitSummary[];
   try {
-    commits = await fetchRepoCommits(repo, env.GITHUB_TOKEN, {
+    commits = await fetchRepoCommits(repo, await githubReadToken(env), {
       until,
       per_page: MAX_DIFF_COMMITS_BACKWARD_PER_RUN,
     });
@@ -3643,9 +3648,24 @@ export async function handleScheduled(
     return;
   }
 
-  if (!env.GITHUB_TOKEN) {
-    console.error("GITHUB_TOKEN not configured — cannot poll GitHub API");
+  if (!hasGitHubReadCredential(env)) {
+    console.error(
+      "GITHUB_TOKEN not configured (nor GITHUB_APP_PRIVATE_KEY) — cannot poll GitHub API",
+    );
     return;
+  }
+
+  // Obtain the read token once before walking the repos, so an unusable GitHub
+  // App ends the run after one request instead of failing every read. The wiki
+  // surface reads public raw content without a token and is not gated on it.
+  if (controller.cron !== WIKI_CRON) {
+    try {
+      await githubReadToken(env);
+    } catch {
+      // The cause is already logged by githubReadToken.
+      console.error("[poller] No GitHub read token — run skipped:", controller.cron);
+      return;
+    }
   }
 
   // Use a single IssueStore DO instance (keyed by a fixed name for the global store)

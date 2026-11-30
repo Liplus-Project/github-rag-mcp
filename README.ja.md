@@ -303,3 +303,5 @@ wrangler.toml
 
 - [Liplus-Project/github-webhook-mcp](https://github.com/Liplus-Project/github-webhook-mcp)
 - [Liplus-Project/liplus-language](https://github.com/Liplus-Project/liplus-language)
+
+Worker 自身の GitHub 読み取りは、組織所有の GitHub App の秘密鍵を `GITHUB_APP_PRIVATE_KEY` に登録するとそのインストールトークンを使い、登録するまでは `GITHUB_TOKEN` を使う。手順は[設定手順](docs/installation.ja.md#worker-の-github-読み取り用の-github-app)を参照。
