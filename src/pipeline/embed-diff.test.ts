@@ -344,6 +344,24 @@ describe("embed-diff: a file-heavy commit is split across runs, not thinned", ()
     expect(upsertedIds.flat()).toHaveLength(18);
   });
 
+  it("stops after maxBatches calls and reports the rest as deferred", async () => {
+    const { env, aiCalls } = mkEnv();
+    // Two files per batch, see the batch axis above.
+    const commit = mkCommit(Array.from({ length: 6 }, () => "あ".repeat(9000)));
+
+    const result = await processAndUpsertCommitDiff(env, mkStore(), REPO, commit, {
+      maxBatches: 2,
+    });
+
+    expect(aiCalls).toHaveLength(2);
+    expect(result).toMatchObject({ embedded: 4, deferred: 2, failed: 0, batches: 2 });
+
+    const none = await processAndUpsertCommitDiff(env, mkStore(), REPO, commit, {
+      maxBatches: 0,
+    });
+    expect(none).toMatchObject({ embedded: 0, deferred: 6, batches: 0 });
+  });
+
   it("takes the leading files first so the split has a stable order", async () => {
     const { env, aiCalls } = mkEnv();
     const commit = mkCommit(Array.from({ length: 5 }, (_, i) => `patch ${i}`));

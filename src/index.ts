@@ -45,6 +45,7 @@ import {
 import { CLIENT_METADATA_PATH, handleClientMetadata } from "./client-metadata.js";
 import { CONSENT_PATH } from "./consent.js";
 import { handleScheduled, pollWiki } from "./poller.js";
+import { RunBudget } from "./run-budget.js";
 import { handleWebhook } from "./webhook.js";
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
 import { createRagMcpServer } from "./mcp.js";
@@ -319,9 +320,8 @@ const innerHandler: ExportedHandler<Env> = {
         return new Response("missing repo query parameter", { status: 400 });
       }
 
-      // Bounded for the same reason the cron cap exists: every fetch spends
-      // one of the invocation's 1000 subrequests, and each changed page fans
-      // out further through embed + Vectorize + D1 + store (issue #130).
+      // Bounded for the same reason the cron cap exists (issue #130). The call's
+      // own `RunBudget` may stop it earlier; the cursor resumes there.
       const rawLimit = url.searchParams.get("limit");
       const limit = rawLimit === null ? 20 : Number(rawLimit);
       if (!Number.isInteger(limit) || limit < 1 || limit > 40) {
@@ -335,10 +335,14 @@ const innerHandler: ExportedHandler<Env> = {
       const storeId = env.ISSUE_STORE.idFromName("global");
       const storeStub = env.ISSUE_STORE.get(storeId);
       try {
-        const summary = await pollWiki(repo, env, storeStub, {
-          fetchBudget: limit,
-          cursor,
-        });
+        const budget = new RunBudget();
+        const summary = await pollWiki(
+          repo,
+          budget.meter(env),
+          budget.meterStore(storeStub),
+          { fetchBudget: limit, cursor },
+          budget,
+        );
         return new Response(
           JSON.stringify({ ...summary, done: summary.wrapped }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -557,7 +561,7 @@ const innerHandler: ExportedHandler<Env> = {
     // Fills the gap the poller's watermark left behind (issue #210). Walks the repo's
     // issue-number space, finds the numbers with no `search_docs` issue / PR row, and
     // ingests them. Unlike `/admin/backfill-issue-state` this embeds, so every candidate
-    // carries the full ingest fan-out (~40 subrequests, measured — see
+    // carries the full ingest fan-out (2 external requests, measured — see
     // `DEFAULT_INDEX_BACKFILL_LIMIT`); unlike `/admin/reset-hashes` it re-embeds only the
     // missing items rather than the whole repository.
     // `dry_run=true` measures the gap over the scan range without spending either budget.

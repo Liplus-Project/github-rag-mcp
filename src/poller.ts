@@ -38,6 +38,32 @@ import {
 } from "./pipeline.js";
 import { deleteFtsRow } from "./fts.js";
 import { deleteEdgesForVector, indexIssueEdges } from "./graph.js";
+import {
+  INVOCATION_LIMITS,
+  RunBudget,
+  isSubrequestExhaustion,
+  type Cost,
+} from "./run-budget.js";
+
+/** Worst-case cost of one unit of work, checked with `RunBudget.fits` before the
+ *  unit starts. Read off the pipeline call sites; the D1 part of a unit is listed
+ *  under `d1` only. */
+const LIST_COST: Cost = { external: 1, internal: 2 };
+const ISSUE_COST: Cost = { external: 1, internal: 4, d1: 2 };
+const RELEASE_COST: Cost = { external: 1, internal: 3, d1: 1 };
+const DOC_COST: Cost = { external: 2, internal: 2, d1: 1 };
+const DOC_DELETE_COST: Cost = { internal: 2, d1: 1 };
+const COMMENT_COST: Cost = { external: 1, internal: 3, d1: 1 };
+/** One comment list plus the first item it may hold. */
+const COMMENT_FETCH_COST: Cost = { external: 2, internal: 4, d1: 1 };
+/** One commit detail plus one batch of one file. */
+const DIFF_COMMIT_COST: Cost = { external: 2, internal: 3, d1: 1 };
+const WIKI_PAGE_COST: Cost = { external: 2, internal: 2, d1: 3 };
+/** A pass's first page runs its whole candidate list (issue #192): 4 attempts. */
+const WIKI_FIRST_PAGE_COST: Cost = { external: 5, internal: 2, d1: 3 };
+/** Existence probe, `_pages`, three store reads, then one page and the reap query. */
+const WIKI_PASS_COST: Cost = { external: 7, internal: 5, d1: 4 };
+const WIKI_REAP_COST: Cost = { external: 2, internal: 2, d1: 3 };
 
 /** GitHub API page size */
 const PER_PAGE = 100;
@@ -79,48 +105,13 @@ const MAX_COMMENTS_EMBEDDED_PER_REPO = 30;
 /** Maximum number of GitHub API *fetches* the comment poller issues per repo
  *  per cron run. Distinct from MAX_COMMENTS_EMBEDDED_PER_REPO because each
  *  parent fans out to up to 3 endpoints (issue comments + PR reviews + PR
- *  review comments) and every fetch consumes 1 of the Worker's
- *  1000-subrequest-per-invocation budget — even on parents whose comments are
- *  unchanged and embed-skipped. With MAX_COMMENT_BACKFILL_PARENTS = 20 the
- *  worst-case fan-out is 60 fetches per repo, which combined with diff / wiki
- *  / issue pollers exhausts the budget on busy repos (issue #134, observed on
- *  Liplus-Project/dipper_ai). Capping fetches keeps the comment surface's
- *  worst-case bounded; remaining parents are picked up on the next cron.
- *
- *  Numeric history (issue #134):
- *    - PR #136 (merged 2026-04-27) introduced this cap at 30 as the initial
- *      defense.
- *    - 2026-04-28T15:15 UTC :15 cron observation (post-redeploy +33min): all
- *      5 polled repos still hit `fetches_issued=30/30, fetch_failures=30,
- *      Too many subrequests`. The cap fires (warn `pollComments: fetch budget
- *      reached`), but the 1000-subrequest-per-invocation budget is exhausted
- *      before fetches reach 30. Each fetch carries multi-subrequest overhead
- *      (Vectorize embed + D1 FTS upsert + Workers AI + Store DO calls), so
- *      5 repos × 30 fetches × ~3-5 subrequests easily blows past 1000.
- *    - Lowered to 10: worst-case 5 × 10 = 50 fetches × ~5 subrequests ≈ 250,
- *      leaving headroom for per-parent overhead and other pollers.
- *    - Issue #309 adds at most 1 per invocation (not per fetch) for the App
- *      installation token. */
+ *  review comments). This keeps one repo from taking the whole run; what the run
+ *  as a whole may spend is `RunBudget`'s (issue #134, issue #311). */
 const MAX_COMMENT_FETCHES_PER_REPO_PER_RUN = 10;
 
 /** Maximum number of doc-file content fetches the docs poller issues per repo
- *  per cron run. Each changed `.md` entry triggers `fetchFileContent` (1 GitHub
- *  Contents API subrequest) followed by `processAndUpsertDoc` (~3-4 internal
- *  subrequests: Workers AI embed + Vectorize upsert + D1 FTS upsert + Store DO
- *  call), so a single doc fan-out is ~5 subrequests. Without this cap a repo
- *  with many changed `.md` files could consume ~250 subrequests on its own
- *  (50 × 5), and the LIGHT_CRON dispatch bundles 3 surfaces × 5 repos in one
- *  Worker invocation that shares a single 1000-subrequest budget — easily
- *  exhausted (issue #149).
- *
- *  Numeric design (issue #149, mirrors PR #144 / issue #134):
- *    - LIGHT_CRON worst-case = 5 repos × 3 surfaces × per-item fan-out.
- *    - Target headroom ≤ 800 subrequests (200 reserved for parent cron, error
- *      retries, store watermark writes).
- *    - 800 / 5 repos / 3 surfaces ≈ 53 subrequests / surface / repo.
- *    - 53 / ~5 subrequests-per-item ≈ 10 items.
- *    - Cap = 10. Worst-case 5 × 10 × 5 = 250 subrequests for the docs surface
- *      across all repos, well under the per-surface envelope.
+ *  per cron run, so one repo's docs cannot take the whole run (issue #149). What
+ *  the run as a whole may spend is `RunBudget`'s.
  *  Remaining changed docs are picked up on the next cron run (blob SHA stays
  *  unchanged in the store until the doc is successfully upserted).
  *
@@ -131,17 +122,9 @@ export const MAX_DOC_FETCHES_PER_REPO_PER_RUN = 10;
 
 /** Maximum docs reaped (Vectorize + FTS5 + store row) per repo per cron run.
  *  Mirrors `MAX_WIKI_DELETIONS_PER_REPO_PER_RUN`: each reap fans out to 3
- *  subrequests, so an unbounded loop over a mass deletion could exhaust the
- *  LIGHT_CRON invocation budget on its own and starve every repo behind it —
- *  docs share that invocation with `pollRepo` and `pollReleases` (issue #203).
- *  A real case: github-webhook-mcp deleted 66 `.md` files in one PR, all of
- *  which land on the next single run.
- *
- *  Numeric design: 5 deletes x 3 subrequests x 5 repos = 75 subrequests for the
- *  reap, on top of the ~250 the docs fetch cap already allows. Together with
- *  pollRepo, pollReleases, and the one App installation token request an
- *  invocation may make (issue #309), the LIGHT_CRON worst case stays around 826,
- *  inside the 1000 ceiling.
+ *  subrequests, and the LIGHT_CRON invocation is shared with `pollRepo` and
+ *  `pollReleases` (issue #203). A real case: github-webhook-mcp deleted 66 `.md`
+ *  files in one PR, all of which land on the next single run.
  *
  *  Remaining deletions are reaped next run: a reaped doc's store row is gone, so
  *  the leftover set only shrinks and the drain is monotonic. The tree ETag is
@@ -152,19 +135,9 @@ const MAX_DOC_DELETIONS_PER_REPO_PER_RUN = 5;
 
 /** Maximum number of release records the releases poller upserts per repo per
  *  cron run. The GitHub Releases endpoint returns all recent releases in a
- *  single API call, so the GH-side fetch cost is fixed at 1, but each release
- *  upsert fans out through `processAndUpsertRelease` to ~4 internal
- *  subrequests (Workers AI embed + Vectorize upsert + D1 FTS upsert + Store DO
- *  call). Active repos with many releases blew the LIGHT_CRON 1000-subrequest
- *  budget when combined with pollDocs and pollRepo (issue #149).
- *
- *  Numeric design (issue #149, mirrors PR #144 / issue #134):
- *    - Same envelope as `MAX_DOC_FETCHES_PER_REPO_PER_RUN`: 10 items × ~5
- *      subrequests × 5 repos ≈ 250 subrequests for the releases surface.
- *    - Together with the docs cap (250) and pollRepo's existing
- *      `MAX_EMBEDDINGS_PER_RUN=50` × ~6 ≈ 300 (the sixth is the related-issue
- *      edge batch each embedded issue / PR writes, issue #305), the LIGHT_CRON
- *      worst case stays around 800 subrequests, under the 1000 ceiling.
+ *  single API call, so the GH-side fetch cost is fixed at 1; this bounds the
+ *  per-release fan-out of one repo (issue #149). What the run as a whole may spend
+ *  is `RunBudget`'s.
  *  Remaining releases are stored with empty bodyHash so the next cron run
  *  retries them (existing pattern in `pollReleases`).
  *
@@ -194,21 +167,10 @@ const MAX_DIFF_COMMITS_FORWARD_PER_RUN = 5;
  *  on the file axis by `diffFileBudgetPerPhase`, not here. */
 const MAX_DIFF_COMMITS_BACKWARD_PER_RUN = 5;
 
-/** Subrequests the commit-diff surface may spend in one `DIFFS_CRON` invocation.
- *
- *  Cloudflare allows 1000 per invocation. Diffs get a cron of their own, so the
- *  surface is not sharing that ceiling with docs / wiki / issues / releases — but
- *  it *is* sharing it across every repo in `POLL_REPOS` and both phases, which is
- *  the sharing that actually bit: a 44-file commit in the last repo of the list
- *  had all three of its embed batches rejected with `Too many subrequests by
- *  single Worker invocation` while the repos ahead of it in the loop indexed
- *  normally (issue #238). 900 of the 1000 leaves the margin for the dispatch
- *  itself — including the one App installation token request it may make (issue
- *  #309) — and for the estimates below coming in low.
- *
- *  This constant is the diff path's declared share. `diffFileBudgetPerPhase`
- *  turns it into the per-phase file cap; nothing else reads it. */
-const DIFF_SUBREQUEST_BUDGET_PER_RUN = 900;
+/** Internal subrequests the per-phase file cap below shares out over the repos of
+ *  one `DIFFS_CRON` invocation. It keeps one phase from taking the whole run; what
+ *  stops the run before a limit is `RunBudget` (issue #238, issue #311). */
+const DIFF_SUBREQUEST_BUDGET_PER_RUN = INVOCATION_LIMITS.internal * 0.9;
 
 /** Subrequests one indexed file costs, worst case.
  *
@@ -240,25 +202,20 @@ const DIFF_PHASE_OVERHEAD_SUBREQUESTS = 20;
 /** Floor under the per-phase file budget.
  *
  *  A `POLL_REPOS` long enough to divide the budget below this would otherwise
- *  drive the cap to zero, which stalls every diff watermark permanently — the
- *  exact failure shape this issue exists to remove. Holding the floor overruns
- *  the subrequest budget instead, and an overrun is a transient failure the next
- *  cron retries. Choose the recoverable side. */
+ *  drive the cap to zero, which stalls every diff watermark permanently. The floor
+ *  only widens the cap: `RunBudget` still stops the run before the limit. */
 const MIN_DIFF_FILES_PER_PHASE_PER_RUN = 5;
 
 /**
  * Files one diff phase may index for one repo in one cron run.
  *
  * Derived rather than hard-coded because the divisor is `POLL_REPOS`, which grows
- * by ordinary config commits (issue #233 added the sixth repo). A literal cap
- * sized against the repo list of the day silently overruns the invocation budget
- * the next time a repo is appended, and the overrun surfaces as failures on
- * whichever repo the loop reaches last — not on the change that caused them.
+ * by ordinary config commits (issue #233 added the sixth repo).
  *
  * @param repoCount number of repos this invocation will walk (>=1)
  */
 export function diffFileBudgetPerPhase(repoCount: number): number {
-  // Two phases per repo, each spending from the same invocation budget.
+  // Two phases per repo.
   const phases = Math.max(1, repoCount) * 2;
   const perPhase =
     Math.floor(DIFF_SUBREQUEST_BUDGET_PER_RUN / phases) -
@@ -282,8 +239,7 @@ const DIFF_FORWARD_LIST_PER_PAGE = 100;
  *  than we can see, so the oldest end is unknown and the watermark must not
  *  advance. Halving self-adapts: an idle period is enumerated by the first call
  *  and traversed in one run, while a dense period converges in a few extra list
- *  calls (1 subrequest each, worst case 9 for the phase — negligible against the
- *  1000-per-invocation budget the per-commit fan-out actually spends).
+ *  calls (1 outbound request each, worst case 9 for the phase).
  *
  *  Sized against the deepest expected rewind: `POST /admin/diff-watermark` may
  *  set the watermark weeks back to replay a gap, and 8 halvings narrow a 3-week
@@ -327,6 +283,7 @@ async function fetchIssuePage(
   repo: string,
   token: string,
   opts: { since?: string; page: number; state?: string; etag?: string },
+  budget: RunBudget,
 ): Promise<{ issues: GitHubIssueData[]; hasMore: boolean; etag?: string } | typeof NOT_MODIFIED> {
   const url = new URL(`https://api.github.com/repos/${repo}/issues`);
   url.searchParams.set("state", opts.state ?? "all");
@@ -353,7 +310,7 @@ async function fetchIssuePage(
   // Bypass Cloudflare cache layer to ensure If-None-Match reaches GitHub origin.
   // Workers fetch() supports standard `cache` option at runtime even though
   // @cloudflare/workers-types omits it from RequestInit. Type assertion required.
-  const resp = await fetch(url.toString(), {
+  const resp = await budget.fetch(url.toString(), {
     headers,
     cache: "no-store",
   } as RequestInit);
@@ -376,8 +333,8 @@ async function fetchIssuePage(
 
 /**
  * Fetch issues (with pagination) from GitHub API since a given timestamp.
- * When maxPages is provided, stops after that many pages to stay within
- * Cloudflare Worker CPU time limits. Returns a `capped` flag indicating
+ * Stops after maxPages pages to stay within Cloudflare Worker CPU time limits, or
+ * when the run budget admits no further page. Returns a `capped` flag indicating
  * whether pagination was truncated before exhausting all results.
  *
  * When `etag` is provided, page 1 uses a conditional request. If GitHub
@@ -387,9 +344,10 @@ async function fetchIssuePage(
 async function fetchAllIssues(
   repo: string,
   token: string,
-  since?: string,
-  maxPages?: number,
-  etag?: string,
+  since: string | undefined,
+  maxPages: number,
+  etag: string | undefined,
+  budget: RunBudget,
 ): Promise<{ issues: GitHubIssueData[]; capped: boolean; notModified: boolean; responseEtag?: string }> {
   const allIssues: GitHubIssueData[] = [];
   let page = 1;
@@ -401,7 +359,7 @@ async function fetchAllIssues(
       since,
       page,
       etag: page === 1 ? etag : undefined,
-    });
+    }, budget);
 
     // 304 Not Modified on page 1 — no changes
     if (result === NOT_MODIFIED) {
@@ -419,10 +377,10 @@ async function fetchAllIssues(
     if (!hasMore) break;
     page++;
 
-    // Stop if we've reached the per-run page cap
-    if (maxPages && page > maxPages) {
+    // Stop if we've reached the per-run page cap or the run budget
+    if (page > maxPages || !budget.fits(LIST_COST)) {
       console.warn(
-        `Pagination capped at ${maxPages} pages (${allIssues.length} issues) for ${repo}. ` +
+        `Pagination capped at ${page - 1} pages (${allIssues.length} issues) for ${repo}. ` +
         `Remaining issues will be fetched in subsequent cron runs.`,
       );
       return { issues: allIssues, capped: true, notModified: false, responseEtag };
@@ -445,7 +403,7 @@ export interface IssueBatchStats {
   skipped: number;
   failed: number;
   /** `updated_at` of the first item the batch did not get onto the retrieval
-   *  surfaces — deferred by the embedding budget, or failed to embed. Absent when
+   *  surfaces — deferred by the embedding or run budget, or failed to embed. Absent when
    *  every item landed. The caller pins the watermark before it (issue #210). */
   retryBoundary?: string;
 }
@@ -465,6 +423,7 @@ async function processIssues(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
+  budget: RunBudget,
 ): Promise<IssueBatchStats> {
   let processed = 0;
   let embedded = 0;
@@ -473,6 +432,14 @@ async function processIssues(
   let retryBoundary: string | undefined;
 
   for (const issue of issues) {
+    // The rest stays unread by this run: the boundary keeps it inside the next
+    // run's window.
+    if (!budget.fits(ISSUE_COST)) {
+      console.warn(`${repo}: run budget reached — issues from #${issue.number} deferred.`);
+      retryBoundary ??= issue.updated_at;
+      break;
+    }
+
     // Enforce per-run embedding limit to avoid Workers AI rate limits.
     // When the limit is reached, store with empty bodyHash so next poll retries.
     if (embedded >= MAX_EMBEDDINGS_PER_RUN) {
@@ -517,8 +484,7 @@ async function processIssues(
     // the body changed and was indexed, so this replaces whatever edges the
     // previous body declared, removing them when the section is gone. Same
     // best-effort as the webhook path and the wiki mention edges. One D1 batch
-    // per embedded item, counted in the LIGHT_CRON arithmetic at
-    // `MAX_RELEASE_UPSERTS_PER_REPO_PER_RUN`.
+    // per embedded item, counted in `ISSUE_COST`.
     if (result.embedded) {
       try {
         await indexIssueEdges(env.DB_FTS, repo, issue.number, issue.body);
@@ -595,7 +561,13 @@ export async function pollRepo(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
+  budget = new RunBudget(),
 ): Promise<void> {
+  if (!budget.fits(LIST_COST)) {
+    console.warn(`${repo} issues: run budget reached — deferred to the next run.`);
+    return;
+  }
+
   // Get watermark (last poll timestamp + ETag)
   const wmResp = await storeStub.fetch(
     new Request(
@@ -621,10 +593,11 @@ export async function pollRepo(
   // Fetch issues from GitHub API (with per-run page cap and conditional request)
   const { issues, capped, notModified, responseEtag } = await fetchAllIssues(
     repo,
-    await githubReadToken(env),
+    await githubReadToken(env, budget.fetch),
     since,
     MAX_PAGES_PER_RUN,
     storedEtag,
+    budget,
   );
 
   // 304 Not Modified — no changes since last poll, skip watermark update too
@@ -647,7 +620,7 @@ export async function pollRepo(
   }
 
   // Process issues (embedding + store)
-  const stats = await processIssues(issues, repo, env, storeStub);
+  const stats = await processIssues(issues, repo, env, storeStub, budget);
 
   // Watermark strategy, in two steps.
   //
@@ -667,7 +640,7 @@ export async function pollRepo(
   }
 
   // Step 2 — how far the *ingest* reached. The fetch bound is an upper bound
-  // only: the embedding budget stops well short of it, and everything past the
+  // only: the embedding and run budgets stop well short of it, and everything past the
   // stopping point must stay inside the next run's window (issue #210).
   const nextWatermark = nextIssueWatermark(
     since,
@@ -718,7 +691,8 @@ export async function pollRepo(
 async function fetchReleases(
   repo: string,
   token: string,
-  etag?: string,
+  etag: string | undefined,
+  budget: RunBudget,
 ): Promise<{ releases: GitHubReleaseData[]; etag?: string } | typeof NOT_MODIFIED> {
   const url = new URL(`https://api.github.com/repos/${repo}/releases`);
   url.searchParams.set("per_page", "100");
@@ -734,7 +708,7 @@ async function fetchReleases(
     headers["If-None-Match"] = etag;
   }
 
-  const resp = await fetch(url.toString(), {
+  const resp = await budget.fetch(url.toString(), {
     headers,
     cache: "no-store",
   } as RequestInit);
@@ -766,7 +740,13 @@ export async function pollReleases(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
+  budget = new RunBudget(),
 ): Promise<void> {
+  if (!budget.fits(LIST_COST)) {
+    console.warn(`${repo} releases: run budget reached — deferred to the next run.`);
+    return;
+  }
+
   // Use a separate watermark namespace for releases
   const watermarkKey = `releases:${repo}`;
   const wmResp = await storeStub.fetch(
@@ -785,7 +765,12 @@ export async function pollReleases(
     `Polling releases for ${repo}${storedEtag ? " (with ETag)" : ""}`,
   );
 
-  const result = await fetchReleases(repo, await githubReadToken(env), storedEtag);
+  const result = await fetchReleases(
+    repo,
+    await githubReadToken(env, budget.fetch),
+    storedEtag,
+    budget,
+  );
 
   if (result === NOT_MODIFIED) {
     console.log(`${repo} releases: 304 Not Modified — no changes`);
@@ -812,12 +797,17 @@ export async function pollReleases(
   let failed = 0;
   let upsertsIssued = 0;
   let upsertBudgetExhausted = false;
+  let runBudgetReached = false;
 
   for (const release of releases) {
-    // Enforce per-run upsert fan-out cap to keep the LIGHT_CRON Worker
-    // invocation under its 1000-subrequest budget (issue #149). This sits
-    // ahead of the embedding cap because each upsert call (even for an
-    // unchanged release that ends up skipped) still consumes Store DO
+    if (!budget.fits(RELEASE_COST)) {
+      runBudgetReached = true;
+      console.warn(`${repo} releases: run budget reached — the rest is deferred to the next run.`);
+      break;
+    }
+
+    // Enforce the per-repo upsert fan-out cap (issue #149). Each upsert call,
+    // even for an unchanged release that ends up skipped, consumes Store DO
     // subrequests during change detection.
     if (upsertsIssued >= MAX_RELEASE_UPSERTS_PER_REPO_PER_RUN) {
       if (!upsertBudgetExhausted) {
@@ -873,15 +863,15 @@ export async function pollReleases(
 
   // Update watermark with ETag — but hold the prior ETag whenever the run left
   // work behind, on the same condition the issue / PR and docs surfaces use
-  // (issue #215 / #211): the upsert cap deferred releases (issue #149), or an
-  // embed failed. Both mark the release with an empty `bodyHash` for retry, and
-  // both need the next run to actually look. Storing the fresh ETag would make
+  // (issue #215 / #211): the run budget or the upsert cap deferred releases
+  // (issue #311 / #149), or an embed failed. The last two mark the release with an empty `bodyHash` for retry, and
+  // all need the next run to actually look. Storing the fresh ETag would make
   // that run's conditional request answer 304 and return before it did — the
   // marked release would then wait for some *other* release to change.
   // Holding the prior ETag is enough to force a 200: this run sent it and got
   // 200 back, so the list already differs from it. `lastPolledAt` still advances
   // so the run stays observable.
-  const leftWorkBehind = upsertBudgetExhausted || failed > 0;
+  const leftWorkBehind = runBudgetReached || upsertBudgetExhausted || failed > 0;
   await storeStub.fetch(
     new Request("http://store/watermark", {
       method: "POST",
@@ -935,6 +925,7 @@ async function fetchRepoTree(
   token: string,
   ref: string,
   etag?: string,
+  budget = new RunBudget(),
 ): Promise<
   | { tree: GitTreeEntry[]; treeSha: string; truncated: boolean; etag?: string }
   | typeof NOT_MODIFIED
@@ -952,7 +943,7 @@ async function fetchRepoTree(
     headers["If-None-Match"] = etag;
   }
 
-  const resp = await fetch(url, {
+  const resp = await budget.fetch(url, {
     headers,
     cache: "no-store",
   } as RequestInit);
@@ -1012,6 +1003,7 @@ async function fetchFileContent(
   repo: string,
   path: string,
   token: string,
+  budget: RunBudget,
 ): Promise<string> {
   const url = `https://api.github.com/repos/${repo}/contents/${path}`;
 
@@ -1022,7 +1014,7 @@ async function fetchFileContent(
     "User-Agent": "github-rag-mcp/0.1.0",
   };
 
-  const resp = await fetch(url, {
+  const resp = await budget.fetch(url, {
     headers,
     cache: "no-store",
   } as RequestInit);
@@ -1061,7 +1053,13 @@ export async function pollDocs(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
+  budget = new RunBudget(),
 ): Promise<void> {
+  if (!budget.fits(LIST_COST)) {
+    console.warn(`${repo} docs: run budget reached — deferred to the next run.`);
+    return;
+  }
+
   // Use a separate watermark namespace for docs
   const watermarkKey = `docs:${repo}`;
   const wmResp = await storeStub.fetch(
@@ -1081,7 +1079,13 @@ export async function pollDocs(
   );
 
   // Fetch repo tree via Trees API with conditional request
-  const result = await fetchRepoTree(repo, await githubReadToken(env), "HEAD", storedEtag);
+  const result = await fetchRepoTree(
+    repo,
+    await githubReadToken(env, budget.fetch),
+    "HEAD",
+    storedEtag,
+    budget,
+  );
 
   if (result === NOT_MODIFIED) {
     console.log(`${repo} docs: 304 Not Modified — no changes`);
@@ -1136,21 +1140,14 @@ export async function pollDocs(
 
   // Process changed/new doc files
   for (const entry of changedEntries) {
-    // Enforce per-run fetch fan-out cap to keep the LIGHT_CRON Worker
-    // invocation under its 1000-subrequest budget (issue #149). Each loop
-    // iteration costs ~5 subrequests (Contents API fetch + Workers AI embed +
-    // Vectorize upsert + D1 FTS upsert + Store DO call), so unbounded loops
-    // on repos with many changed `.md` files exhaust the budget shared with
-    // pollRepo + pollReleases.
-    if (fetchesIssued >= MAX_DOC_FETCHES_PER_REPO_PER_RUN) {
-      if (!fetchBudgetExhausted) {
-        fetchBudgetExhausted = true;
-        console.warn(
-          `pollDocs: fetch budget reached for ${repo} ` +
-            `(${MAX_DOC_FETCHES_PER_REPO_PER_RUN} doc fetches). ` +
-            `Remaining changed docs will be retried next cron run.`,
-        );
-      }
+    // Enforce the per-repo fetch cap (issue #149) and the run budget.
+    if (fetchesIssued >= MAX_DOC_FETCHES_PER_REPO_PER_RUN || !budget.fits(DOC_COST)) {
+      fetchBudgetExhausted = true;
+      console.warn(
+        `pollDocs: fetch budget reached for ${repo} ` +
+          `(${fetchesIssued}/${MAX_DOC_FETCHES_PER_REPO_PER_RUN} doc fetches, run ${budget}). ` +
+          `Remaining changed docs will be retried next cron run.`,
+      );
       // Stop processing — unchanged blobSha in store means next poll retries
       break;
     }
@@ -1167,8 +1164,19 @@ export async function pollDocs(
       // Fetch file content
       fetchesIssued++;
       const content = docSparseEnabled(env)
-        ? await fetchDocBlob(repo, entry.sha, await githubReadToken(env))
-        : await fetchFileContent(repo, entry.path, await githubReadToken(env));
+        ? await fetchDocBlob(
+            repo,
+            entry.sha,
+            await githubReadToken(env, budget.fetch),
+            undefined,
+            budget.fetch,
+          )
+        : await fetchFileContent(
+            repo,
+            entry.path,
+            await githubReadToken(env, budget.fetch),
+            budget,
+          );
 
       const result = await processAndUpsertDoc(env, storeStub, repo, entry.path, content, entry.sha);
 
@@ -1196,11 +1204,11 @@ export async function pollDocs(
   let deleteFailed = 0;
   let deleteBudgetExhausted = false;
   for (const doc of deletedDocs) {
-    if (removedDocs >= MAX_DOC_DELETIONS_PER_REPO_PER_RUN) {
+    if (removedDocs >= MAX_DOC_DELETIONS_PER_REPO_PER_RUN || !budget.fits(DOC_DELETE_COST)) {
       deleteBudgetExhausted = true;
       console.warn(
         `pollDocs: delete budget reached for ${repo} ` +
-          `(${MAX_DOC_DELETIONS_PER_REPO_PER_RUN} deletions). ` +
+          `(${removedDocs}/${MAX_DOC_DELETIONS_PER_REPO_PER_RUN} deletions, run ${budget}). ` +
           `${deletedDocs.length - removedDocs} remaining docs will be reaped next cron run.`,
       );
       break;
@@ -1245,7 +1253,8 @@ export async function pollDocs(
   // Update watermark with ETag — but only when the run left no work behind, the
   // same condition the issue / PR and releases surfaces use (issue #215 / #211).
   // Four ways work is left: changed docs still to embed (fetch cap, issue
-  // #149), deleted docs still to reap (delete cap, issue #203), a doc whose
+  // #149, or run budget, issue #311), deleted docs still to reap (delete cap,
+  // issue #203, or run budget), a doc whose
   // embed failed (issue #211 — its store row keeps the old `blobSha`, so it is
   // still "changed" next run), or a deleted doc with a surface left behind
   // (issue #282 — its store record is kept, so it is still "deleted" next run). Persisting the new ETag would cause the next cron
@@ -1282,8 +1291,7 @@ export async function pollDocs(
  *
  * GitHub Wiki natively supports more formats (mediawiki / org / rst / pod /
  * textile / asciidoc / creole) but the per-page extension probe is a pure
- * subrequest cost — every miss eats 1 of the Worker's 1000-per-invocation
- * subrequest budget (issue #130). Markdown is the dominant format in
+ * subrequest cost — every miss eats 1 of the run's outbound requests (issue #130). Markdown is the dominant format in
  * practice; restricting the probe set to `md` + `markdown` keeps the
  * worst-case subrequest fan-out predictable while still covering every wiki
  * we currently care about. Once a page is ingested the actual extension is
@@ -1304,8 +1312,8 @@ const MAX_WIKI_EMBEDDINGS_PER_RUN = 30;
  *  cron run. Distinct from MAX_WIKI_EMBEDDINGS_PER_RUN because probing alone
  *  consumes Worker subrequests even when the page has not changed (we still
  *  fetch the raw content to compare hashes). On bulk import this is the
- *  dominant subrequest cost — cap it so 5+ repos with deep wikis cannot
- *  exhaust the per-invocation 1000-subrequest ceiling (issue #130).
+ *  dominant subrequest cost — cap it so one deep wiki cannot take the whole run
+ *  (issue #130).
  *
  *  Counted per HTTP attempt, not per page: a page whose extension is not yet
  *  known, or whose slug does not match its on-disk filename, costs more than
@@ -1337,154 +1345,10 @@ const MAX_WIKI_DELETIONS_PER_REPO_PER_RUN = 5;
  *  withholding costs a probe, deleting costs a probe *and* a delete slot.
  *
  *  Sized at 3x the delete budget. A probe costs at most `WIKI_EXTENSIONS.length`
- *  = 2 subrequests, so this ceiling is 30, alongside the ~4-per-delete fan-out
- *  of at most 5 deletes. Both are spent outside the walk's fetch budget — but
- *  not outside the run's: they are charged against
- *  `WIKI_SUBREQUEST_BUDGET_PER_RUN` when spent, which is what keeps a reap-heavy
- *  repo from starving the ones behind it (issue #248). They are not *reserved*
- *  at admission, so this pair is the overrun an admitted pass may add. */
+ *  = 2 outbound requests, so this ceiling is 30. Probes and deletes are outside
+ *  the walk's fetch budget, but not outside the run's: `RunBudget` is checked
+ *  before each one. */
 const MAX_WIKI_REAP_PROBES_PER_REPO_PER_RUN = 15;
-
-/** Subrequests the wiki surface may spend in one `WIKI_CRON` invocation.
- *
- *  Every budget above this one is **per repo**. Each repo therefore keeps its
- *  own contract while nothing watches the sum, and the sum is what Cloudflare
- *  charges: the wiki cron walks `POLL_REPOS` inside a single invocation, so the
- *  ceiling is shared across every repo in the list. On the 2026-08-15T03:45Z
- *  tick five repos indexed normally and the sixth had every raw-content probe
- *  rejected with `Too many subrequests by single Worker invocation`, reporting
- *  8 failures for pages nobody had looked at. The starvation lands wholly on
- *  whichever repo the loop reaches last, and that is a property of the loop,
- *  not of the repo.
- *
- *  **Read this before trusting the number.** The unit here is call sites this
- *  poller can see — one per `fetch`, per Durable Object round trip, per D1
- *  statement, per Vectorize call, per Workers AI call — and that is not the
- *  unit Cloudflare charges. Two facts fix how far this share can be trusted:
- *
- *  1. The gap is large and unexplained. In these units the observed run had
- *     spent somewhere between ~70 (every page unchanged) and ~292 (every page
- *     re-embedded) when the sixth repo's first probe threw, against a ceiling
- *     documented as 1000. Nothing visible here accounts for the difference, so
- *     at least one binding costs more than the 1 this file gives it. Which one,
- *     and by how much, is unmeasured — and Workers expose no runtime counter to
- *     measure it with, so no constant in this file can be calibrated against it.
- *  2. The cost profile spans that whole range on its own. An unchanged page is
- *     charged only its fetch attempts, because `WIKI_SUBREQUESTS_PER_EMBED` is
- *     added past the hash-comparison `continue`. A steady-state run over
- *     already-indexed wikis therefore costs a fraction of a bulk-import run
- *     over the same page counts.
- *
- *  Together those mean **this share does not address the failure that opened
- *  the issue.** At 250 the observed steady-state shape defers nothing and the
- *  run proceeds in exactly the order that threw. What covers that case is
- *  `isSubrequestExhaustion` — the exhaustion is *observable* when it happens,
- *  which is a measurement rather than an estimate, and the walk stops the run
- *  on it. Do not read this constant as the protection; read it as a bound on
- *  the shape it can actually bound.
- *
- *  What it does bound: bulk import, where each fetched page carries the embed
- *  fan-out at `WIKI_SUBREQUESTS_PER_FETCHED_PAGE`, so a handful of repos with
- *  changed wikis reaches 250 well before a steady-state run would. That is the
- *  runaway shape — a repo appended to `POLL_REPOS`, or a wiki newly enabled —
- *  and bounding it costs only latency, since bulk imports already span runs.
- *  `DIFF_SUBREQUEST_BUDGET_PER_RUN` is 900 because the diff surface's per-file
- *  estimate was derived against measured rejections; this one has no such
- *  derivation and must not borrow that figure's confidence. Its absolute value
- *  is a judgement inside the observed range, not a calibration. Moving it
- *  requires a measurement, and the only one that would settle it is the real
- *  per-binding cost.
- *
- *  This is a ceiling over the per-repo budgets, not a replacement for them.
- *  `wikiFetchBudgetForPass` converts what is left of it into the pass's fetch
- *  cap, and `runWikiSurfaces` subtracts each pass's measured spend. */
-const WIKI_SUBREQUEST_BUDGET_PER_RUN = 250;
-
-/**
- * Recognise Cloudflare's subrequest-exhaustion error.
- *
- * This is the one part of the run axis that is *measured* rather than
- * estimated. Every constant in this file counts call sites, which is not the
- * unit the ceiling is charged in (see `WIKI_SUBREQUEST_BUDGET_PER_RUN`), so no
- * declared share can be relied on to engage before the real limit. The limit
- * being hit, however, is directly observable: the binding throws, and it names
- * itself.
- *
- * The exhaustion is invocation-scoped and terminal — nothing is returned to the
- * budget mid-invocation, so once one subrequest is rejected every later one in
- * the same invocation is rejected too. The observed run demonstrates exactly
- * that: the Worker kept running and kept throwing, probe after probe, and the
- * walk kept converting those throws into recorded page failures. So the correct
- * response to the first sighting is to stop the run, not to continue and retry.
- *
- * Matched on the message rather than an error type because Workers surfaces it
- * as a plain `Error`. Substring rather than equality because the text carries a
- * trailing clause ("...by single Worker invocation.") that is not contractual.
- */
-export function isSubrequestExhaustion(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.includes("Too many subrequests");
-}
-
-/** Subrequests one changed wiki page costs downstream of its raw fetch, read
- *  off `processAndUpsertWikiDoc`: the Workers AI embed, the Vectorize upsert,
- *  the D1 FTS mirror write, the Store DO row, and *two* for the graph-edge
- *  index — `indexWikiEdges` queries the repo's known slugs before it batches
- *  the edge writes, so it is two round trips rather than the one its single
- *  call site suggests. Charged per *embedded* page; an unchanged page stops at
- *  its hash comparison and costs only its fetch. */
-const WIKI_SUBREQUESTS_PER_EMBED = 6;
-
-/** Subrequests one reaped wiki page costs: Vectorize delete, FTS5 row delete,
- *  graph-edge delete, Store DO row delete. */
-const WIKI_SUBREQUESTS_PER_DELETE = 4;
-
-/** Subrequests one repo's pass spends outside the page walk and the reap:
- *  the `.wiki.git` existence probe, the `_pages` scrape, the resume-cursor
- *  read, the lap-anchor read, the store's wiki-doc snapshot, the D1 query for
- *  indexed pages, and the two watermark writes at the end. */
-const WIKI_REPO_OVERHEAD_SUBREQUESTS = 8;
-
-/** Worst-case subrequests one fetched page costs: the fetch attempt itself
- *  plus the embed fan-out it may authorize. Used to convert a remaining
- *  subrequest budget into a fetch-attempt cap. */
-const WIKI_SUBREQUESTS_PER_FETCHED_PAGE = 1 + WIKI_SUBREQUESTS_PER_EMBED;
-
-/**
- * Fetch attempts one repo's wiki pass may issue, given what is left of the
- * invocation's declared share.
- *
- * The run-wide budget is spent by subtraction rather than by division: a repo
- * with a five-page wiki and nothing changed returns almost all of its share, so
- * the repos behind it keep the full per-repo cap instead of a sixth of it. The
- * diff surface divides instead (`diffFileBudgetPerPhase`) because its phases
- * are bounded per repo up front; the wiki walk's cost is only known once it has
- * run.
- *
- * Returns 0 when the remainder cannot cover the pass's overhead plus one page.
- * The caller must then skip the repo entirely rather than call `pollWiki` with
- * a budget of zero: a pass always lets its *first* page run its whole candidate
- * list (issue #192), so a zero budget would be exceeded rather than respected,
- * and the pass would spend its overhead for one page's worth of progress.
- *
- * The reap's own budgets are deliberately **not** reserved here, though they
- * are charged in full once spent. Reserving each repo's worst-case reap (50)
- * against a share of 250 would tax every pass for work the reap almost never
- * does — the candidate set is empty on a healthy wiki — and would defer repos
- * on a run where nothing happened at all. What absorbs an admitted pass's reap
- * instead is the margin between this declared share and the real ceiling, which
- * is the same margin the unit mismatch above already demands.
- *
- * @param remaining subrequests still unspent in this invocation's share
- */
-export function wikiFetchBudgetForPass(remaining: number): number {
-  const spendable = remaining - WIKI_REPO_OVERHEAD_SUBREQUESTS;
-  if (spendable < WIKI_SUBREQUESTS_PER_FETCHED_PAGE) return 0;
-  return Math.min(
-    MAX_WIKI_FETCHES_PER_REPO_PER_RUN,
-    Math.floor(spendable / WIKI_SUBREQUESTS_PER_FETCHED_PAGE),
-  );
-}
 
 /**
  * Rotate the repo list so a different repo leads each run.
@@ -1494,6 +1358,8 @@ export function wikiFetchBudgetForPass(remaining: number): number {
  * cron. That is the same shape as the defect this budget removes — the loop
  * position decides the outcome, not the repo — so bounding the overrun without
  * moving the position would leave the unfairness intact and merely quiet.
+ *
+ * All four crons walk the rotated list (issue #311).
  *
  * The offset is derived from the tick rather than stored, so it needs no
  * watermark and no schema, and it is deterministic for a given scheduled time,
@@ -1544,16 +1410,18 @@ const wikiLapKey = (repo: string): string => `wiki-lap:${repo}`;
  * when it does not (or wiki is disabled for the repo). This costs one HTTP
  * round-trip per repo per poll without parsing any git protocol bytes.
  */
-async function wikiExists(repo: string): Promise<boolean> {
+async function wikiExists(repo: string, budget: RunBudget): Promise<boolean> {
   const url = `https://github.com/${repo}.wiki.git/info/refs?service=git-upload-pack`;
   try {
-    const resp = await fetch(url, {
+    const resp = await budget.fetch(url, {
       method: "GET",
       redirect: "follow",
       headers: { "User-Agent": "github-rag-mcp/0.1.0" },
     });
     return resp.status === 200;
   } catch (err) {
+    // Not "no wiki": nothing was observed.
+    if (isSubrequestExhaustion(err)) throw err;
     console.error(
       `wikiExists probe failed for ${repo}:`,
       err instanceof Error ? err.message : String(err),
@@ -1630,10 +1498,10 @@ function compareSlugs(a: string, b: string): number {
  * `Home` is unioned in unconditionally: GitHub omits it from `_pages` even
  * though `Home.md` serves, so an enumeration-only poller can never reach it.
  */
-async function listWikiPages(repo: string): Promise<WikiPageIndex> {
+async function listWikiPages(repo: string, budget: RunBudget): Promise<WikiPageIndex> {
   const url = `https://github.com/${repo}/wiki/_pages`;
   try {
-    const resp = await fetch(url, {
+    const resp = await budget.fetch(url, {
       headers: {
         Accept: "text/html",
         "User-Agent": "github-rag-mcp/0.1.0",
@@ -1847,8 +1715,9 @@ async function writeWikiLapAnchor(
 async function fetchWikiContent(
   repo: string,
   page: WikiPageRef,
-  preferredExtension?: string,
-  maxAttempts = Number.POSITIVE_INFINITY,
+  preferredExtension: string | undefined,
+  maxAttempts: number,
+  budget: RunBudget,
 ): Promise<{
   result: { content: string; extension: string } | null;
   attempts: number;
@@ -1884,7 +1753,7 @@ async function fetchWikiContent(
       const url = `https://raw.githubusercontent.com/wiki/${repo}/${encodeURIComponent(name)}.${ext}`;
       attempts++;
       try {
-        const resp = await fetch(url, {
+        const resp = await budget.fetch(url, {
           headers: { "User-Agent": "github-rag-mcp/0.1.0" },
         });
         if (resp.ok) {
@@ -1960,22 +1829,21 @@ type WikiReapProbe = "alive" | "gone" | "inconclusive";
 async function probeWikiPageAlive(
   repo: string,
   pageName: string,
-  preferredExtension?: string,
-): Promise<{ verdict: WikiReapProbe; attempts: number; exhausted: boolean }> {
+  preferredExtension: string | undefined,
+  budget: RunBudget,
+): Promise<{ verdict: WikiReapProbe; exhausted: boolean }> {
   const exts = preferredExtension
     ? [preferredExtension, ...WIKI_EXTENSIONS.filter((e) => e !== preferredExtension)]
     : Array.from(WIKI_EXTENSIONS);
 
   let inconclusive = false;
-  let attempts = 0;
   for (const ext of exts) {
     const url = `https://raw.githubusercontent.com/wiki/${repo}/${encodeURIComponent(pageName)}.${ext}`;
-    attempts++;
     try {
-      const resp = await fetch(url, {
+      const resp = await budget.fetch(url, {
         headers: { "User-Agent": "github-rag-mcp/0.1.0" },
       });
-      if (resp.ok) return { verdict: "alive", attempts, exhausted: false };
+      if (resp.ok) return { verdict: "alive", exhausted: false };
       if (resp.status !== 404) inconclusive = true;
     } catch (err) {
       inconclusive = true;
@@ -1987,7 +1855,7 @@ async function probeWikiPageAlive(
           `Reap probe ${ext} failed for wiki ${repo}/${pageName}: ` +
             `invocation is out of subrequests — reap abandoned for this run.`,
         );
-        return { verdict: "inconclusive", attempts, exhausted: true };
+        return { verdict: "inconclusive", exhausted: true };
       }
       console.error(
         `Reap probe ${ext} failed for wiki ${repo}/${pageName}:`,
@@ -1995,7 +1863,7 @@ async function probeWikiPageAlive(
       );
     }
   }
-  return { verdict: inconclusive ? "inconclusive" : "gone", attempts, exhausted: false };
+  return { verdict: inconclusive ? "inconclusive" : "gone", exhausted: false };
 }
 
 /** Budget / cursor overrides for one wiki poll pass. Defaults are the cron
@@ -2027,11 +1895,7 @@ export interface WikiPollSummary {
   fetches: number;
   /** Pages whose content was examined this pass. */
   visited: number;
-  /** Subrequests this pass spent, counted at every call site that issues one.
-   *  The run-wide walker subtracts this from the invocation's declared share,
-   *  so the figure is an accounting input rather than a diagnostic: the fan-out
-   *  of an embed and of a reap is charged by the constants above, and every
-   *  HTTP / DO / D1 round-trip the pass makes itself is charged as one. */
+  /** Subrequests this pass spent as `RunBudget` counts them, both classes. */
   subrequests: number;
   embedded: number;
   skipped: number;
@@ -2069,9 +1933,9 @@ export interface WikiPollSummary {
   enumerated: boolean;
   /** True when the invocation ran out of subrequests during this pass. The walk
    *  stopped at that page with the cursor unmoved and the reap was skipped, and
-   *  the caller must not start another repo — the budget is invocation-scoped,
-   *  so nothing after it can succeed either (issue #248). Unlike every other
-   *  budget signal on this surface, this one is observed rather than estimated. */
+   *  the caller must not start another repo — the limit is invocation-scoped,
+   *  so nothing after it can succeed either (issue #248). `RunBudget` is meant to
+   *  stop the run before this; it is the fallback for when its count is wrong. */
   exhausted: boolean;
 }
 
@@ -2107,16 +1971,17 @@ export interface WikiPollSummary {
  * delete slot, so it cannot hold the head of the sorted candidate list and
  * starve the real deletions behind it (issue #197).
  *
- * Every budget this function holds is scoped to one repo. The invocation
- * ceiling they are really spending against is shared with every other repo in
- * the run, and nothing inside one pass can see that; the pass therefore reports
- * its measured `subrequests` and `runWikiSurfaces` owns the run axis (#248).
+ * The budgets in `opts` are scoped to one repo. `budget` is the run's, shared with
+ * every other repo in it (issue #248, issue #311): the walk stops before a page
+ * that no longer fits, with the cursor before that page. Bindings are counted only
+ * if `env` and `storeStub` are `budget`'s metered ones.
  */
 export async function pollWiki(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
   opts: WikiPollOptions = {},
+  budget = new RunBudget(),
 ): Promise<WikiPollSummary> {
   const fetchBudget = opts.fetchBudget ?? MAX_WIKI_FETCHES_PER_REPO_PER_RUN;
   const embedBudget = opts.embedBudget ?? MAX_WIKI_EMBEDDINGS_PER_RUN;
@@ -2124,15 +1989,13 @@ export async function pollWiki(
   const probeBudget = MAX_WIKI_REAP_PROBES_PER_REPO_PER_RUN;
   const persistCursor = opts.persistCursor ?? true;
 
-  // Charged at every site that issues a subrequest, so an early return carries
-  // out what it actually spent rather than a nominal per-repo figure.
-  let subrequests = 0;
+  const spentBefore = budget.total;
 
   const empty = (startCursor: string): WikiPollSummary => ({
     repo,
     pages: 0,
     fetches: 0,
-    subrequests,
+    subrequests: budget.total - spentBefore,
     visited: 0,
     embedded: 0,
     skipped: 0,
@@ -2151,15 +2014,13 @@ export async function pollWiki(
 
   // Cheap existence probe so repos without wiki incur a single HEAD-equivalent
   // round-trip per cron run instead of three (probe + index + content).
-  subrequests++;
-  const hasWiki = await wikiExists(repo);
+  const hasWiki = await wikiExists(repo, budget);
   if (!hasWiki) {
     console.log(`${repo} wiki: not enabled or not accessible — skip`);
     return empty("");
   }
 
-  subrequests++;
-  const index = await listWikiPages(repo);
+  const index = await listWikiPages(repo, budget);
   const pages = index.pages;
   if (!index.ok) {
     // Could not read `_pages`. Bail before the reap: an empty slug set here
@@ -2171,21 +2032,18 @@ export async function pollWiki(
   // enumeration, so a readable index always yields at least one page. An empty
   // set only means the scrape failed, which the guard above already returned on.
 
-  if (opts.cursor === undefined) subrequests++;
   const startCursor = opts.cursor ?? (await readWikiCursor(storeStub, repo));
 
   // The lap anchor marks where the current sweep began. An explicit cursor
   // override is an operator saying "start the walk here", so it opens a fresh
   // lap at that point; otherwise the stored anchor carries across passes and
   // falls back to the current cursor the first time a repo is walked.
-  if (opts.cursor === undefined) subrequests++;
   const storedAnchor =
     opts.cursor !== undefined ? null : await readWikiLapAnchor(storeStub, repo);
   const lapAnchor = storedAnchor ?? startCursor;
 
   // Snapshot the existing wiki doc records so we can detect deletes and pick
   // a per-page preferred extension on subsequent polls.
-  subrequests++;
   const existingResp = await storeStub.fetch(
     new Request(`http://store/wiki-docs?repo=${encodeURIComponent(repo)}`),
   );
@@ -2241,18 +2099,25 @@ export async function pollWiki(
       break;
     }
 
+    if (!budget.fits(visited === 0 ? WIKI_FIRST_PAGE_COST : WIKI_PAGE_COST)) {
+      console.warn(
+        `${repo} wiki: run budget reached (${budget}); the cursor resumes at ${page.slug} next run.`,
+      );
+      break;
+    }
+
     const prior = existingMap.get(page.slug);
     // While nothing has been visited yet, the candidate list outranks the
     // budget: a pass that breaks before its first page leaves the cursor where
     // it found it, so a budget below one page's candidate count stalls the walk
     // forever instead of self-healing on the next pass (issue #192). Letting the
     // first page finish its probes costs at most `candidates - 1` extra
-    // subrequests, once per pass. What absorbs that overrun is the margin under
-    // `WIKI_SUBREQUEST_BUDGET_PER_RUN`, not the documented 1000 this comment
-    // used to invoke: the run's real headroom is the declared share, and in the
-    // accounting that share is calibrated in, 1000 is not a reachable figure
-    // (issue #248). The exemption is admitted on the same terms either way —
-    // `wikiFetchBudgetForPass` never admits a pass it cannot fund a page for.
+    // requests, once per pass; `WIKI_FIRST_PAGE_COST` holds room for them.
+    // Later pages keep one outbound request back for the embed.
+    const attemptCap =
+      visited === 0
+        ? Number.POSITIVE_INFINITY
+        : Math.min(fetchBudget - fetches, budget.remaining("external") - 1);
     const {
       result: fetched,
       attempts,
@@ -2262,10 +2127,10 @@ export async function pollWiki(
       repo,
       page,
       prior?.extension,
-      visited === 0 ? Number.POSITIVE_INFINITY : fetchBudget - fetches,
+      attemptCap,
+      budget,
     );
     fetches += attempts;
-    subrequests += attempts;
 
     if (pageExhausted) {
       // The invocation is out of subrequests. Nothing about this page was
@@ -2282,7 +2147,7 @@ export async function pollWiki(
       break;
     }
 
-    if (!fetched && visited > 0 && fetches >= fetchBudget) {
+    if (!fetched && attempts >= attemptCap) {
       // The budget ran out inside this page's candidate list, so "no content"
       // is inconclusive. Leave the cursor before the page and retry next run
       // rather than recording a failure we did not actually observe.
@@ -2290,7 +2155,7 @@ export async function pollWiki(
       // the end of the candidate list, so its miss *was* observed and falls
       // through to the failure path below, advancing the cursor.
       console.warn(
-        `Wiki fetch batch limit reached for ${repo} (${fetchBudget}) while probing ` +
+        `Wiki fetch budget reached for ${repo} (${fetches}/${fetchBudget}) while probing ` +
           `${page.slug}; the cursor resumes at this page next run.`,
       );
       break;
@@ -2331,7 +2196,6 @@ export async function pollWiki(
       continue;
     }
 
-    subrequests += WIKI_SUBREQUESTS_PER_EMBED;
     const result = await processAndUpsertWikiDoc(
       env,
       storeStub,
@@ -2352,15 +2216,14 @@ export async function pollWiki(
   // the live FTS index: a page missing from the store but still in search_docs
   // is exactly the case a store-only diff cannot see, and it is the one that
   // actually happened in production (issue #184, cause E).
-  // Skipped wholesale once the walk hit the wall: the reap's first act is a D1
-  // query and its per-candidate probes are subrequests too, so every one of
-  // them would throw. Withholding a reap costs nothing — the candidate set only
-  // shrinks, so the drain resumes next run (issue #248).
-  if (exhausted) {
-    console.warn(`${repo} wiki: reap skipped this run — invocation out of subrequests.`);
+  // Skipped wholesale when the run has no room for it. Withholding a reap costs
+  // nothing — the candidate set only shrinks, so the drain resumes next run
+  // (issue #248).
+  const reapSkipped = exhausted || !budget.fits(WIKI_REAP_COST);
+  if (reapSkipped) {
+    console.warn(`${repo} wiki: reap skipped this run — out of subrequests (${budget}).`);
   }
-  if (!exhausted) subrequests++;
-  const indexed = exhausted
+  const indexed = reapSkipped
     ? { pages: [] as string[], ok: false }
     : await listIndexedWikiPages(env, repo);
   const orphanSet = new Set<string>();
@@ -2380,7 +2243,7 @@ export async function pollWiki(
     ...existing.map((w) => w.pageName),
     ...indexed.pages,
   ]).size;
-  if (!exhausted && indexedTotal > 0 && orphans.length / indexedTotal >= WIKI_ORPHAN_RATIO_WARN) {
+  if (!reapSkipped && indexedTotal > 0 && orphans.length / indexedTotal >= WIKI_ORPHAN_RATIO_WARN) {
     console.warn(
       `${repo} wiki: reap set is ${orphans.length}/${indexedTotal} of the indexed pages ` +
         `(>= ${WIKI_ORPHAN_RATIO_WARN}). Legitimate bulk deletion and a short ` +
@@ -2395,20 +2258,21 @@ export async function pollWiki(
   // for the enumeration to recover (issue #197).
   let probes = 0;
   for (const pageName of orphans) {
-    // `exhausted` joins the two budgets as a third stop condition. Every
+    // The run's own budget joins the two as a third stop condition. Every
     // candidate left over is reported as deferred, which is exactly what it is.
-    if (exhausted || removed >= deleteBudget || probes >= probeBudget) break;
+    if (exhausted || !budget.fits(WIKI_REAP_COST)) break;
+    if (removed >= deleteBudget || probes >= probeBudget) break;
 
     // Existence check before the delete. The candidate is only "orphaned" as
     // far as the enumeration knows, and the enumeration is exactly what may
     // have come back short (issue #187).
     probes++;
-    const {
-      verdict: probe,
-      attempts: probeAttempts,
-      exhausted: probeExhausted,
-    } = await probeWikiPageAlive(repo, pageName, existingMap.get(pageName)?.extension);
-    subrequests += probeAttempts;
+    const { verdict: probe, exhausted: probeExhausted } = await probeWikiPageAlive(
+      repo,
+      pageName,
+      existingMap.get(pageName)?.extension,
+      budget,
+    );
     if (probeExhausted) {
       // First sighting of the wall can land here rather than in the walk, when
       // the walk finished inside its fetch budget. Same response: stop, withhold,
@@ -2430,7 +2294,6 @@ export async function pollWiki(
     }
 
     const wvid = await wikiDocVectorId(repo, pageName);
-    subrequests += WIKI_SUBREQUESTS_PER_DELETE;
     // Each surface is torn down independently: a Vectorize failure must not
     // strand the D1 rows, which are the ones users actually retrieve.
     let surfaceFailed = false;
@@ -2485,15 +2348,14 @@ export async function pollWiki(
 
   if (persistCursor) {
     if (nextCursor !== startCursor) {
-      subrequests++;
       await writeWikiCursor(storeStub, repo, nextCursor);
     }
     if (nextLapAnchor !== storedAnchor) {
-      subrequests++;
       await writeWikiLapAnchor(storeStub, repo, nextLapAnchor);
     }
   }
 
+  const subrequests = budget.total - spentBefore;
   console.log(
     `${repo} wiki: ${pages.length} pages, ${visited} visited, ${fetches}/${fetchBudget} fetches, ` +
       `${subrequests} subrequests, ` +
@@ -2539,9 +2401,10 @@ async function fetchIssueComments(
   repo: string,
   number: number,
   token: string,
+  budget: RunBudget,
 ): Promise<GitHubCommentData[]> {
   const url = `https://api.github.com/repos/${repo}/issues/${number}/comments?per_page=100`;
-  const resp = await fetch(url, {
+  const resp = await budget.fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -2563,9 +2426,10 @@ async function fetchPRReviews(
   repo: string,
   number: number,
   token: string,
+  budget: RunBudget,
 ): Promise<GitHubPRReviewData[]> {
   const url = `https://api.github.com/repos/${repo}/pulls/${number}/reviews?per_page=100`;
-  const resp = await fetch(url, {
+  const resp = await budget.fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -2587,9 +2451,10 @@ async function fetchPRReviewComments(
   repo: string,
   number: number,
   token: string,
+  budget: RunBudget,
 ): Promise<GitHubPRReviewCommentData[]> {
   const url = `https://api.github.com/repos/${repo}/pulls/${number}/comments?per_page=100`;
-  const resp = await fetch(url, {
+  const resp = await budget.fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -2615,12 +2480,15 @@ async function fetchPRReviewComments(
  * + hash-based skip handle deduplication and noise).
  *
  * Embedding count is capped at MAX_COMMENTS_EMBEDDED_PER_REPO to stay within
- * Workers AI rate budgets. Remaining items are picked up on the next cron.
+ * Workers AI rate budgets. The surface stores no progress, so every run starts
+ * again from the most recent parent: an item a budget cut off is read again, and
+ * one already indexed costs no outbound request.
  */
 async function pollComments(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
+  budget: RunBudget,
 ): Promise<void> {
   // Pull the most recent issues/PRs from the store; these are the most likely
   // to have fresh comments. Limit keeps fan-out bounded on busy repos.
@@ -2654,9 +2522,11 @@ async function pollComments(
   let fetchBudgetExhausted = false;
 
   const embedBudget = (): boolean =>
-    commentsEmbedded + reviewsEmbedded + reviewCommentsEmbedded < MAX_COMMENTS_EMBEDDED_PER_REPO;
+    commentsEmbedded + reviewsEmbedded + reviewCommentsEmbedded < MAX_COMMENTS_EMBEDDED_PER_REPO &&
+    budget.fits(COMMENT_COST);
 
-  const fetchBudget = (): boolean => fetchesIssued < MAX_COMMENT_FETCHES_PER_REPO_PER_RUN;
+  const fetchBudget = (): boolean =>
+    fetchesIssued < MAX_COMMENT_FETCHES_PER_REPO_PER_RUN && budget.fits(COMMENT_FETCH_COST);
 
   for (const parent of parents) {
     if (!embedBudget()) break;
@@ -2668,7 +2538,12 @@ async function pollComments(
     // Top-level comments (issues and PRs both route through /issues/{N}/comments)
     try {
       fetchesIssued++;
-      const comments = await fetchIssueComments(repo, parent.number, await githubReadToken(env));
+      const comments = await fetchIssueComments(
+        repo,
+        parent.number,
+        await githubReadToken(env, budget.fetch),
+        budget,
+      );
       for (const c of comments) {
         if (!embedBudget()) break;
         const result = await ingestIssueComment(env, storeStub, repo, parent.number, c);
@@ -2695,7 +2570,12 @@ async function pollComments(
 
     try {
       fetchesIssued++;
-      const reviews = await fetchPRReviews(repo, parent.number, await githubReadToken(env));
+      const reviews = await fetchPRReviews(
+        repo,
+        parent.number,
+        await githubReadToken(env, budget.fetch),
+        budget,
+      );
       for (const r of reviews) {
         if (!embedBudget()) break;
         const result = await ingestPRReview(env, storeStub, repo, parent.number, r);
@@ -2719,7 +2599,12 @@ async function pollComments(
 
     try {
       fetchesIssued++;
-      const inline = await fetchPRReviewComments(repo, parent.number, await githubReadToken(env));
+      const inline = await fetchPRReviewComments(
+        repo,
+        parent.number,
+        await githubReadToken(env, budget.fetch),
+        budget,
+      );
       for (const rc of inline) {
         if (!embedBudget()) break;
         const result = await ingestPRReviewComment(env, storeStub, repo, parent.number, rc);
@@ -2739,8 +2624,8 @@ async function pollComments(
   if (fetchBudgetExhausted) {
     console.warn(
       `pollComments: fetch budget reached for ${repo} ` +
-        `(${MAX_COMMENT_FETCHES_PER_REPO_PER_RUN} fetches). Each parent fans out to up ` +
-        `to 3 endpoints; remaining parents are deferred to the next cron run.`,
+        `(${fetchesIssued}/${MAX_COMMENT_FETCHES_PER_REPO_PER_RUN} fetches, run ${budget}). ` +
+        `Remaining parents are not read this run.`,
     );
   }
 
@@ -2775,13 +2660,14 @@ async function fetchRepoCommits(
   repo: string,
   token: string,
   opts: { since?: string; until?: string; per_page: number },
+  budget: RunBudget,
 ): Promise<GitHubCommitSummary[]> {
   const url = new URL(`https://api.github.com/repos/${repo}/commits`);
   url.searchParams.set("per_page", String(opts.per_page));
   if (opts.since) url.searchParams.set("since", opts.since);
   if (opts.until) url.searchParams.set("until", opts.until);
 
-  const resp = await fetch(url.toString(), {
+  const resp = await budget.fetch(url.toString(), {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -2880,11 +2766,11 @@ function commitDateOf(summary: GitHubCommitSummary): string | undefined {
  * - `ok`       — the commit's every indexable file landed in Vectorize.
  * - `failed`   — the detail fetch, an embedding batch, or a Vectorize upsert
  *                failed for at least one file; the commit must stay retryable.
- * - `partial`  — every file this run attempted landed, but the phase's file budget
- *                left some of the commit's files unattempted. Not an error: the
+ * - `partial`  — every file this run attempted landed, but a budget left some of the commit's files unattempted. Not an error: the
  *                commit is mid-split and the rest lands on a later run.
  * - `deferred` — the commit was inside the enumerated window but was not
- *                attempted this run (per-run commit cap, or file budget spent).
+ *                attempted this run (per-run commit cap, or file or run budget
+ *                spent).
  *
  * Only `ok` lets a watermark past. `partial` sits with `failed` and `deferred` on
  * that axis, which is what keeps a split commit inside the next run's window until
@@ -3004,7 +2890,7 @@ function midpointIso(from: string, to: string): string | undefined {
  * enumerable"; the window is halved and retried until one page covers it.
  *
  * @returns the enumerated commits plus the (possibly shrunk) window end, or
- *          null when the shrink budget was exhausted without enumerating.
+ *          null when the shrink or run budget ended without enumerating.
  * @throws  whatever `fetchRepoCommits` throws (caller holds the watermark)
  */
 async function enumerateForwardWindow(
@@ -3012,15 +2898,18 @@ async function enumerateForwardWindow(
   token: string,
   since: string,
   windowEnd: string,
+  budget: RunBudget,
 ): Promise<{ commits: GitHubCommitSummary[]; windowEnd: string } | null> {
   let end = windowEnd;
 
   for (let shrink = 0; shrink <= MAX_DIFF_FORWARD_WINDOW_SHRINKS; shrink++) {
-    const page = await fetchRepoCommits(repo, token, {
-      since,
-      until: end,
-      per_page: DIFF_FORWARD_LIST_PER_PAGE,
-    });
+    if (!budget.fits(LIST_COST)) return null;
+    const page = await fetchRepoCommits(
+      repo,
+      token,
+      { since, until: end, per_page: DIFF_FORWARD_LIST_PER_PAGE },
+      budget,
+    );
     if (page.length < DIFF_FORWARD_LIST_PER_PAGE) {
       return { commits: page, windowEnd: end };
     }
@@ -3061,24 +2950,41 @@ async function ingestCommitDiff(
   storeStub: DurableObjectStub,
   summary: GitHubCommitSummary,
   fileBudget: number,
+  budget: RunBudget,
 ): Promise<DiffCommitOutcome> {
   const date = commitDateOf(summary);
   try {
-    const detail = await fetchCommitDetail(repo, summary.sha, await githubReadToken(env));
+    const detail = await fetchCommitDetail(
+      repo,
+      summary.sha,
+      await githubReadToken(env, budget.fetch),
+      budget.fetch,
+    );
 
-    // Only a commit that cannot fit the budget needs the resume set, and the test
-    // uses the raw file count — an upper bound on the indexable ones — so a commit
-    // that fits spends no subrequest finding that out. The count is a property of
-    // the commit, so the test answers the same on the run that finishes a split
-    // commit as on the run that started it.
+    // What the run has left bounds the phase's share further. A file costs one D1
+    // query and one store write; a batch costs one Workers AI and one Vectorize call,
+    // and holds at least one file. One internal request is kept for the resume query.
+    const maxBatches = budget.remaining("external");
+    const maxFiles = Math.min(
+      fileBudget,
+      budget.remaining("d1"),
+      Math.floor((budget.remaining("internal") - 1) / DIFF_SUBREQUESTS_PER_FILE),
+    );
+
+    // Only a commit that may not fit needs the resume set, and the test uses the
+    // raw file count — an upper bound on the indexable ones and on the batches — so
+    // a commit that surely fits spends no subrequest finding that out. A commit an
+    // earlier run split may pass this test on a run with more room left; it is then
+    // indexed again in full, which is idempotent and completes it.
     const fileCount = detail.files?.length ?? 0;
     const indexedFilePaths =
-      fileCount > fileBudget
+      fileCount > Math.min(maxFiles, maxBatches)
         ? await listIndexedDiffPaths(storeStub, repo, summary.sha)
         : undefined;
 
     const result = await processAndUpsertCommitDiff(env, storeStub, repo, detail, {
-      maxFiles: fileBudget,
+      maxFiles,
+      maxBatches,
       indexedFilePaths,
     });
     // Failed files spent their embed call, so charge them to the budget too.
@@ -3145,15 +3051,8 @@ async function runForwardDiffPhase(
   storeStub: DurableObjectStub,
   pollStartTime: string,
   fileBudget: number,
+  budget: RunBudget,
 ): Promise<DiffPhaseStats> {
-  const fwdKey = `diffs:${repo}`;
-  const fwdWm = await readWatermark(storeStub, fwdKey);
-  // First run: start one hour ago so the initial forward sweep covers the
-  // last cron interval without pulling the whole history into this phase.
-  const since =
-    fwdWm?.lastPolledAt ??
-    new Date(Date.now() - 60 * 60 * 1000).toISOString();
-
   const stats: DiffPhaseStats = {
     processed: 0,
     failed: 0,
@@ -3161,6 +3060,20 @@ async function runForwardDiffPhase(
     partial: 0,
     held: false,
   };
+
+  if (!budget.fits(LIST_COST)) {
+    console.warn(`${repo} diffs: run budget reached — forward phase deferred to the next run.`);
+    stats.held = true;
+    return stats;
+  }
+
+  const fwdKey = `diffs:${repo}`;
+  const fwdWm = await readWatermark(storeStub, fwdKey);
+  // First run: start one hour ago so the initial forward sweep covers the
+  // last cron interval without pulling the whole history into this phase.
+  const since =
+    fwdWm?.lastPolledAt ??
+    new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
   if (Date.parse(since) >= Date.parse(pollStartTime)) {
     console.warn(
@@ -3175,9 +3088,10 @@ async function runForwardDiffPhase(
   try {
     window = await enumerateForwardWindow(
       repo,
-      await githubReadToken(env),
+      await githubReadToken(env, budget.fetch),
       since,
       pollStartTime,
+      budget,
     );
   } catch (err) {
     // A failed list leaves the window unknown; holding the watermark keeps the
@@ -3192,8 +3106,9 @@ async function runForwardDiffPhase(
 
   if (!window) {
     console.error(
-      `pollDiffs: forward window for ${repo} still exceeds one list page after ` +
-        `${MAX_DIFF_FORWARD_WINDOW_SHRINKS} shrinks — watermark held at ${since}`,
+      `pollDiffs: forward window for ${repo} not enumerated within ` +
+        `${MAX_DIFF_FORWARD_WINDOW_SHRINKS} shrinks or the run budget (${budget}) — ` +
+        `watermark held at ${since}`,
     );
     stats.held = true;
     return stats;
@@ -3205,9 +3120,13 @@ async function runForwardDiffPhase(
   const outcomes: DiffCommitOutcome[] = [];
   let filesLeft = fileBudget;
   for (const summary of ordered) {
-    // Two independent caps, either one deferring the rest of the window: how many
-    // commits this run may walk, and how many files it may index.
-    if (outcomes.length >= MAX_DIFF_COMMITS_FORWARD_PER_RUN || filesLeft <= 0) {
+    // Three independent caps, each deferring the rest of the window: how many
+    // commits this run may walk, how many files it may index, and the run budget.
+    if (
+      outcomes.length >= MAX_DIFF_COMMITS_FORWARD_PER_RUN ||
+      filesLeft <= 0 ||
+      !budget.fits(DIFF_COMMIT_COST)
+    ) {
       outcomes.push({
         sha: summary.sha,
         date: commitDateOf(summary),
@@ -3222,6 +3141,7 @@ async function runForwardDiffPhase(
       storeStub,
       summary,
       filesLeft,
+      budget,
     );
     filesLeft -= outcome.filesAttempted ?? 0;
     outcomes.push(outcome);
@@ -3260,12 +3180,8 @@ async function runBackfillDiffPhase(
   storeStub: DurableObjectStub,
   pollStartTime: string,
   fileBudget: number,
+  budget: RunBudget,
 ): Promise<DiffPhaseStats> {
-  const bwdKey = `diffs_backfill:${repo}`;
-  const bwdWm = await readWatermark(storeStub, bwdKey);
-  // First run: start walking backward from the current time.
-  const until = bwdWm?.lastPolledAt ?? pollStartTime;
-
   const stats: DiffPhaseStats = {
     processed: 0,
     failed: 0,
@@ -3274,12 +3190,25 @@ async function runBackfillDiffPhase(
     held: false,
   };
 
+  if (!budget.fits(LIST_COST)) {
+    console.warn(`${repo} diffs: run budget reached — backward phase deferred to the next run.`);
+    stats.held = true;
+    return stats;
+  }
+
+  const bwdKey = `diffs_backfill:${repo}`;
+  const bwdWm = await readWatermark(storeStub, bwdKey);
+  // First run: start walking backward from the current time.
+  const until = bwdWm?.lastPolledAt ?? pollStartTime;
+
   let commits: GitHubCommitSummary[];
   try {
-    commits = await fetchRepoCommits(repo, await githubReadToken(env), {
-      until,
-      per_page: MAX_DIFF_COMMITS_BACKWARD_PER_RUN,
-    });
+    commits = await fetchRepoCommits(
+      repo,
+      await githubReadToken(env, budget.fetch),
+      { until, per_page: MAX_DIFF_COMMITS_BACKWARD_PER_RUN },
+      budget,
+    );
   } catch (err) {
     console.error(
       `pollDiffs: backward list failed for ${repo} — watermark held at ${until}:`,
@@ -3292,7 +3221,7 @@ async function runBackfillDiffPhase(
   const outcomes: DiffCommitOutcome[] = [];
   let filesLeft = fileBudget;
   for (const summary of commits) {
-    if (filesLeft <= 0) {
+    if (filesLeft <= 0 || !budget.fits(DIFF_COMMIT_COST)) {
       outcomes.push({
         sha: summary.sha,
         date: commitDateOf(summary),
@@ -3307,6 +3236,7 @@ async function runBackfillDiffPhase(
       storeStub,
       summary,
       filesLeft,
+      budget,
     );
     filesLeft -= outcome.filesAttempted ?? 0;
     outcomes.push(outcome);
@@ -3377,11 +3307,11 @@ export async function pollDiffs(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
+  budget = new RunBudget(),
 ): Promise<void> {
   const pollStartTime = new Date().toISOString();
 
-  // Every repo of this invocation draws from one subrequest budget, so the share
-  // each phase may spend depends on how many repos the invocation walks.
+  // The share each phase may spend depends on how many repos the invocation walks.
   const fileBudget = diffFileBudgetPerPhase(parsePollRepos(env).length);
 
   const fwd = await runForwardDiffPhase(
@@ -3390,6 +3320,7 @@ export async function pollDiffs(
     storeStub,
     pollStartTime,
     fileBudget,
+    budget,
   );
   const bwd = await runBackfillDiffPhase(
     repo,
@@ -3397,6 +3328,7 @@ export async function pollDiffs(
     storeStub,
     pollStartTime,
     fileBudget,
+    budget,
   );
 
   console.log(
@@ -3413,10 +3345,8 @@ export async function pollDiffs(
 /**
  * Repositories this invocation walks, from the `POLL_REPOS` binding.
  *
- * Shared by the cron dispatch and by `pollDiffs`, which needs the *count* to
- * divide its subrequest budget: the two must agree, since a diff phase that sized
- * its budget against a different repo list than the loop actually walks is exactly
- * the overrun the budget exists to prevent.
+ * Shared by the cron dispatch and by `pollDiffs`, which needs the *count* to size
+ * its per-phase file cap.
  */
 export function parsePollRepos(env: Env): string[] {
   if (!env.POLL_REPOS) return [];
@@ -3435,194 +3365,80 @@ const DIFFS_CRON = "30 * * * *";
 const WIKI_CRON = "45 * * * *";
 
 /**
- * Run the lightweight surfaces (issues, releases, docs) for one repo.
- * Errors in any one call are logged but do not stop subsequent surfaces or repos.
+ * Run one surface for one repo. An error is logged and does not stop the surfaces
+ * or repos behind it; if it is the platform's subrequest limit, the budget stops
+ * admitting work.
  */
-async function runLightSurfaces(
+async function runSurface(
+  label: string,
   repo: string,
-  env: Env,
-  storeStub: DurableObjectStub,
+  budget: RunBudget,
+  poll: () => Promise<unknown>,
 ): Promise<void> {
   try {
-    await pollRepo(repo, env, storeStub);
+    await poll();
   } catch (err) {
+    if (isSubrequestExhaustion(err)) budget.exhausted = true;
     console.error(
-      `Failed to poll ${repo}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-
-  try {
-    await pollReleases(repo, env, storeStub);
-  } catch (err) {
-    console.error(
-      `Failed to poll releases for ${repo}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-
-  try {
-    await pollDocs(repo, env, storeStub);
-  } catch (err) {
-    console.error(
-      `Failed to poll docs for ${repo}:`,
+      `Failed to poll ${label} for ${repo}:`,
       err instanceof Error ? err.message : String(err),
     );
   }
 }
 
 /**
- * Run the comment-backfill surface for one repo.
- * Lives in its own cron invocation because each comment upsert fans out to
- * Store DO + Vectorize + D1 FTS + AI embed and the 5-repo aggregate alone
- * approaches the per-Worker subrequest ceiling (issue #122).
+ * Walk every repo of one invocation within its run budget.
+ *
+ * The order rotates per tick (`rotateReposForRun`). Repos the budget cannot admit
+ * are not called at all, so their watermarks, ETags and cursors stay where the
+ * last run left them.
  */
-async function runCommentsSurface(
-  repo: string,
-  env: Env,
-  storeStub: DurableObjectStub,
+async function walkRepos(
+  repos: readonly string[],
+  tick: number,
+  budget: RunBudget,
+  admission: Cost,
+  run: (repo: string) => Promise<void>,
 ): Promise<void> {
-  try {
-    await pollComments(repo, env, storeStub);
-  } catch (err) {
-    console.error(
-      `Failed to poll comments for ${repo}:`,
-      err instanceof Error ? err.message : String(err),
+  const deferred: string[] = [];
+  for (const repo of rotateReposForRun(repos, tick)) {
+    if (budget.fits(admission)) await run(repo);
+    else deferred.push(repo);
+  }
+  console.log(`[poller] run budget: ${budget}`);
+  if (deferred.length > 0) {
+    console.warn(
+      `[poller] ${budget.exhausted ? "Out of subrequests (observed)" : "Run budget reached"} — ` +
+        `${deferred.length} repo(s) deferred to the next run untouched: ${deferred.join(", ")}`,
     );
   }
 }
 
-/**
- * Run the commit-diff (forward + backward) surface for one repo.
- * Same isolation rationale as `runCommentsSurface` — each diff upsert also
- * fans out to several internal subrequests so it gets its own invocation.
- */
-async function runDiffsSurface(
-  repo: string,
-  env: Env,
-  storeStub: DurableObjectStub,
-): Promise<void> {
-  try {
-    await pollDiffs(repo, env, storeStub);
-  } catch (err) {
-    console.error(
-      `Failed to poll diffs for ${repo}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-}
-
-/**
- * Run the wiki-content surface for one repo.
- * Lives in its own cron invocation because each wiki page upsert fans out to
- * Workers AI embed + Vectorize + D1 FTS + Store DO, and wiki page enumeration
- * additionally requires an HTML scrape that can be heavy on busy wikis.
- */
-async function runWikiSurface(
-  repo: string,
-  env: Env,
-  storeStub: DurableObjectStub,
-  fetchBudget: number,
-): Promise<{ spent: number; exhausted: boolean }> {
-  try {
-    const summary = await pollWiki(repo, env, storeStub, { fetchBudget });
-    return { spent: summary.subrequests, exhausted: summary.exhausted };
-  } catch (err) {
-    console.error(
-      `Failed to poll wiki for ${repo}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-    // A throw leaves the spend unmeasured, and the pass had at least been
-    // admitted, so charge it its overhead rather than nothing. Charging zero
-    // would let a repo that fails early hand the whole share on to the next one
-    // and reintroduce the overrun from the far side.
-    //
-    // An exhaustion that escapes as a throw rather than a summary flag — from a
-    // store or D1 call outside the paths that classify it — still ends the run.
-    // The budget is invocation-scoped, so the next repo would only rediscover
-    // the same wall at the cost of its own overhead.
-    return {
-      spent: WIKI_REPO_OVERHEAD_SUBREQUESTS,
-      exhausted: isSubrequestExhaustion(err),
-    };
-  }
-}
-
-/**
- * Walk every repo's wiki within one invocation's declared subrequest share.
- *
- * Two things happen here that a plain `for` over `POLL_REPOS` cannot do.
- *
- * The share is spent by subtraction: each pass reports what it actually cost
- * and the remainder carries to the next repo, so a repo that finds nothing
- * changed hands its budget on almost whole. When the remainder can no longer
- * fund a pass, the remaining repos are **not called at all** — their cursors
- * stay where the last run left them and the next invocation resumes there.
- * That is the same "hit the ceiling, keep the cursor, finish clean" behaviour a
- * single deep wiki already had on the per-repo fetch budget, lifted to the run
- * axis. Skipping is what keeps the alternative off the table: calling `pollWiki`
- * with nothing left produced probe exceptions the walk then recorded as page
- * failures, for pages it had never reached (issue #248).
- *
- * The order rotates per tick, because a budget spent in list order starves
- * whoever is last, every run (`rotateReposForRun`).
- */
+/** Walk every repo's wiki. `env` and `storeStub` are expected to be `budget`'s
+ *  metered ones. */
 export async function runWikiSurfaces(
   repos: readonly string[],
   env: Env,
   storeStub: DurableObjectStub,
   tick: number,
+  budget = new RunBudget(),
 ): Promise<void> {
-  const ordered = rotateReposForRun(repos, tick);
-  let remaining = WIKI_SUBREQUEST_BUDGET_PER_RUN;
-  const deferred: string[] = [];
-  let hitTheWall = false;
-
-  for (const repo of ordered) {
-    if (hitTheWall) {
-      deferred.push(repo);
-      continue;
-    }
-    const fetchBudget = wikiFetchBudgetForPass(remaining);
-    if (fetchBudget === 0) {
-      deferred.push(repo);
-      continue;
-    }
-    const { spent, exhausted } = await runWikiSurface(repo, env, storeStub, fetchBudget);
-    remaining -= spent;
-    hitTheWall = exhausted;
-  }
-
-  if (deferred.length > 0) {
-    // Two different reasons land here and the log must not blur them: the
-    // declared share is an estimate that may never engage, while the wall is an
-    // observation that already has (`WIKI_SUBREQUEST_BUDGET_PER_RUN`).
-    const cause = hitTheWall
-      ? `Invocation ran out of subrequests (observed). The declared share of ` +
-        `${WIKI_SUBREQUEST_BUDGET_PER_RUN} did not engage first — it counts call sites, ` +
-        `not what Cloudflare charges.`
-      : `Wiki run share exhausted (${WIKI_SUBREQUEST_BUDGET_PER_RUN} accounted subrequests).`;
-    console.warn(
-      `${cause} ${deferred.length} repo(s) deferred to the next run with cursors ` +
-        `unmoved: ${deferred.join(", ")}. Rotation advances each by one position per ` +
-        `tick, so every repo leads within ${ordered.length} ticks.`,
-    );
-  }
+  await walkRepos(repos, tick, budget, WIKI_PASS_COST, (repo) =>
+    runSurface("wiki", repo, budget, () => pollWiki(repo, env, storeStub, {}, budget)),
+  );
 }
 
 /**
  * Main scheduled handler — dispatched by cron expression so each invocation
- * gets its own Cloudflare Workers subrequest budget.
+ * gets its own Cloudflare Workers subrequest budget, held in one `RunBudget`.
  *
- * Three cron triggers fire hourly, staggered by 15 minutes:
+ * Four cron triggers fire hourly, staggered by 15 minutes:
  *
  *   - `LIGHT_CRON`    (`:00`) → issues / releases / docs across all repos
  *   - `COMMENTS_CRON` (`:15`) → issue / PR comments across all repos
  *   - `DIFFS_CRON`    (`:30`) → commit diffs (forward + backward) across all repos
+ *   - `WIKI_CRON`     (`:45`) → wiki pages across all repos
  *
- * Bundling all surfaces (or even just comments + diffs) into a single
- * invocation exhausts the per-Worker subrequest limit on busy repositories
- * because every upsert fans out to Store DO + Vectorize + D1 FTS + AI embed.
  * Splitting heavy surfaces one-per-cron leaves each invocation with a fresh
  * budget for its single surface across all repos.
  *
@@ -3655,12 +3471,14 @@ export async function handleScheduled(
     return;
   }
 
+  const budget = new RunBudget();
+
   // Obtain the read token once before walking the repos, so an unusable GitHub
   // App ends the run after one request instead of failing every read. The wiki
   // surface reads public raw content without a token and is not gated on it.
   if (controller.cron !== WIKI_CRON) {
     try {
-      await githubReadToken(env);
+      await githubReadToken(env, budget.fetch);
     } catch {
       // The cause is already logged by githubReadToken.
       console.error("[poller] No GitHub read token — run skipped:", controller.cron);
@@ -3670,33 +3488,37 @@ export async function handleScheduled(
 
   // Use a single IssueStore DO instance (keyed by a fixed name for the global store)
   const storeId = env.ISSUE_STORE.idFromName("global");
-  const storeStub = env.ISSUE_STORE.get(storeId);
+  const storeStub = budget.meterStore(env.ISSUE_STORE.get(storeId));
+  const metered = budget.meter(env);
+  const tick = controller.scheduledTime;
 
   if (controller.cron === LIGHT_CRON) {
-    for (const repo of repos) {
-      await runLightSurfaces(repo, env, storeStub);
-    }
+    await walkRepos(repos, tick, budget, LIST_COST, async (repo) => {
+      await runSurface("issues", repo, budget, () => pollRepo(repo, metered, storeStub, budget));
+      await runSurface("releases", repo, budget, () =>
+        pollReleases(repo, metered, storeStub, budget),
+      );
+      await runSurface("docs", repo, budget, () => pollDocs(repo, metered, storeStub, budget));
+    });
     return;
   }
 
   if (controller.cron === COMMENTS_CRON) {
-    for (const repo of repos) {
-      await runCommentsSurface(repo, env, storeStub);
-    }
+    await walkRepos(repos, tick, budget, COMMENT_FETCH_COST, (repo) =>
+      runSurface("comments", repo, budget, () => pollComments(repo, metered, storeStub, budget)),
+    );
     return;
   }
 
   if (controller.cron === DIFFS_CRON) {
-    for (const repo of repos) {
-      await runDiffsSurface(repo, env, storeStub);
-    }
+    await walkRepos(repos, tick, budget, LIST_COST, (repo) =>
+      runSurface("diffs", repo, budget, () => pollDiffs(repo, metered, storeStub, budget)),
+    );
     return;
   }
 
   if (controller.cron === WIKI_CRON) {
-    // Not a plain loop: the wiki surface's budgets are all per repo, so the
-    // sum across the list is what overruns the invocation ceiling (issue #248).
-    await runWikiSurfaces(repos, env, storeStub, controller.scheduledTime);
+    await runWikiSurfaces(repos, metered, storeStub, tick, budget);
     return;
   }
 

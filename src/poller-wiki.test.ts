@@ -850,14 +850,10 @@ describe("poller: pollWiki orphan reap", () => {
   });
 });
 
-// ── Run-wide subrequest budget (issue #248) ──────────────────
+// ── Run-wide subrequest budget (issue #248, issue #311) ──────────────────
 
-const {
-  runWikiSurfaces,
-  wikiFetchBudgetForPass,
-  rotateReposForRun,
-  isSubrequestExhaustion,
-} = await import("./poller.js");
+const { runWikiSurfaces, rotateReposForRun } = await import("./poller.js");
+const { isSubrequestExhaustion } = await import("./run-budget.js");
 
 /** `MAX_WIKI_FETCHES_PER_REPO_PER_RUN`, mirrored: the constant is module-private
  *  and what these assertions are about is the run budget outranking it. */
@@ -1041,33 +1037,6 @@ function captureConsole() {
 const TICK = Date.parse("2026-08-15T03:45:00Z");
 
 describe("poller: wiki run-wide subrequest budget", () => {
-  it("hands a repo the full per-repo cap while the run budget is untouched", () => {
-    expect(wikiFetchBudgetForPass(900)).toBe(PER_REPO_FETCH_CAP);
-  });
-
-  it("lets the run budget outrank the per-repo cap once the remainder is thin", () => {
-    // The remainder must cover the pass's fixed cost — overhead plus a reap
-    // that fills both of its budgets — before it funds a single page, so the
-    // cap falls below the per-repo constant well before the budget is spent.
-    const thin = wikiFetchBudgetForPass(120);
-    expect(thin).toBeGreaterThan(0);
-    expect(thin).toBeLessThan(PER_REPO_FETCH_CAP);
-    // Monotonic in the remainder: a repo later in the run never gets more.
-    expect(wikiFetchBudgetForPass(200)).toBeGreaterThanOrEqual(thin);
-  });
-
-  it("returns zero rather than a token budget when a pass cannot be funded", () => {
-    // Zero is the caller's signal to skip the repo outright. A pass always runs
-    // its first page's whole candidate list (issue #192), so a budget of 1 would
-    // be overrun rather than respected, and the pass would spend its fixed
-    // overhead to make one page of progress.
-    expect(wikiFetchBudgetForPass(14)).toBe(0);
-    expect(wikiFetchBudgetForPass(0)).toBe(0);
-    expect(wikiFetchBudgetForPass(-100)).toBe(0);
-    // One unit above the floor funds exactly one page, not zero.
-    expect(wikiFetchBudgetForPass(15)).toBe(1);
-  });
-
   it("leaves no repo of the production six-repo run recording a failure", async () => {
     // The observed shape (2026-08-15T03:45Z tick), page counts included: five
     // repos indexed normally, one wiki not enabled, and the sixth reported 8
@@ -1117,14 +1086,14 @@ describe("poller: wiki run-wide subrequest budget", () => {
       expect(summary).toContain("0 inconclusive");
     }
     // Guard against the assertions above passing vacuously on a run that
-    // deferred everything: the share must fund real work, not just refuse it.
+    // deferred everything: the budget must fund real work, not just refuse it.
     expect(walked).toBeGreaterThanOrEqual(3);
     // The exception the fix exists to prevent must not appear at all.
     expect(con.lines.some((l) => l.includes("Too many subrequests"))).toBe(false);
   });
 
   it("defers repos it cannot fund instead of walking them into exhaustion", async () => {
-    // Enough repos that the declared share cannot cover them all in one run.
+    // Enough repos that the run budget cannot cover them all in one run.
     const repos = repoList(12);
     const multi = stubMultiWiki(wikiSet(repos, 30));
     const store = makeMultiStore();
@@ -1153,7 +1122,7 @@ describe("poller: wiki run-wide subrequest budget", () => {
       expect(store.cursor(repo)).toBeUndefined();
       expect(con.summaryFor(repo)).toBeUndefined();
     }
-    expect(con.lines.some((l) => l.includes("Wiki run share exhausted"))).toBe(true);
+    expect(con.lines.some((l) => l.includes("Run budget reached"))).toBe(true);
   });
 
   it("brings a deferred repo to the head of the order on a later tick", async () => {
@@ -1285,18 +1254,14 @@ describe("poller: wiki run-wide subrequest budget", () => {
   });
 });
 
-// ── Steady-state cost profile and the observed wall (issue #248) ─────
+// ── Steady-state cost profile and the wall (issue #248, issue #311) ─────
 
 /**
  * IssueStore stand-in that already holds every page of every wiki, hashed to
  * match, so the walk's hash comparison skips each one.
  *
- * This is the profile production actually runs in and the one `deepWiki` gets
- * backwards. An unchanged page never reaches `processAndUpsertWikiDoc`, so it
- * is charged its fetch attempts and nothing else — a sixth of what a changed
- * page costs. A suite that only ever presents changed pages measures the
- * expensive shape and leaves the common one untested, which is how a run-wide
- * share that cannot engage on the observed tick passed review.
+ * This is the profile production actually runs in: an unchanged page costs its
+ * fetch and nothing else.
  */
 async function makeIndexedStore(wikis: Record<string, FakeWiki>) {
   const watermarks = new Map<string, { lastPolledAt: string; etag: string }>();
@@ -1373,40 +1338,8 @@ const observedWikis = (): Record<string, FakeWiki> => ({
 const SUBREQUEST_EXHAUSTION = "Too many subrequests by single Worker invocation.";
 
 describe("poller: wiki steady-state profile and the observed wall", () => {
-  it("charges an unchanged page only its fetch, not the embed fan-out", async () => {
-    // The load-bearing asymmetry. Everything below follows from it: the
-    // accounted cost of a run depends on how much changed, not on page count.
-    const wikis = { "acme/r00": deepWiki(6) };
-    const fresh = makeMultiStore();
-    const indexed = await makeIndexedStore(wikis);
-    const { env } = makeWikiEnv();
-
-    stubMultiWiki(wikis);
-    const changed = await pollWiki("acme/r00", env, fresh.stub, { fetchBudget: 20 });
-    vi.unstubAllGlobals();
-
-    stubMultiWiki(wikis);
-    const unchanged = await pollWiki("acme/r00", env, indexed.stub, { fetchBudget: 20 });
-    vi.unstubAllGlobals();
-
-    expect(changed.embedded).toBe(6);
-    expect(unchanged.embedded).toBe(0);
-    expect(unchanged.skipped).toBe(6);
-    // Same pages, same fetches, and the accounted spend differs by the whole
-    // embed fan-out.
-    expect(unchanged.fetches).toBe(changed.fetches);
-    expect(unchanged.subrequests).toBeLessThan(changed.subrequests / 2);
-  });
-
-  it("does not engage the declared share on the observed steady-state run", async () => {
-    // Honest negative test. On the profile that actually threw in production,
-    // the accounted spend of the whole six-repo run is far under the declared
-    // share, so nothing defers and the run proceeds in the order that threw.
-    //
-    // This is the limitation stated in `WIKI_SUBREQUEST_BUDGET_PER_RUN`, pinned
-    // so it cannot quietly stop being true: the share is not what protects this
-    // shape, and a future change that makes this test fail has either fixed the
-    // unit gap or broken the cost model — both worth stopping for.
+  it("stops before the limit on the steady-state run that threw in production", async () => {
+    // The 2026-08-15 tick: the sixth repo's third page was the 51st request.
     const wikis = observedWikis();
     const store = await makeIndexedStore(wikis);
     const multi = stubMultiWiki(wikis);
@@ -1419,25 +1352,26 @@ describe("poller: wiki steady-state profile and the observed wall", () => {
       con.restore();
     }
 
-    // Every repo walked; nothing deferred.
-    for (const repo of OBSERVED_REPOS) {
-      if (repo === "acme/desktop") continue; // no wiki — skipped, not deferred
-      expect(multi.rawFor(repo).length).toBeGreaterThan(0);
-    }
-    expect(con.lines.some((l) => l.includes("deferred to the next run"))).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.length).toBeLessThanOrEqual(50);
+    expect(con.lines.some((l) => l.includes("ubrequests (observed)"))).toBe(false);
 
-    // And the accounted total sits well under the share, which is why.
-    const total = con.lines
-      .map((l) => /, (\d+) subrequests,/.exec(l)?.[1])
-      .filter((n): n is string => n !== undefined)
-      .reduce((a, n) => a + Number(n), 0);
-    expect(total).toBeGreaterThan(0);
-    expect(total).toBeLessThan(150);
+    // Repos it could not admit are untouched, and lead on a later tick.
+    const unreached = OBSERVED_REPOS.filter((r) => wikis[r] && multi.rawFor(r).length === 0);
+    for (const repo of unreached) expect(store.cursor(repo)).toBeUndefined();
+    for (let hour = 1; hour < OBSERVED_REPOS.length; hour++) {
+      const later = captureConsole();
+      try {
+        await runWikiSurfaces(OBSERVED_REPOS, env, store.stub, TICK + hour * 3_600_000);
+      } finally {
+        later.restore();
+      }
+    }
+    for (const repo of unreached) expect(multi.rawFor(repo).length).toBeGreaterThan(0);
   });
 
   it("stops the whole run when the invocation reports subrequest exhaustion", async () => {
-    // What actually covers the observed failure. The share is an estimate that
-    // may never engage; the wall is observed, and the run ends on it.
+    // The fallback for when the budget's own count is wrong: the limit is
+    // observed, and the run ends on it.
     const wikis = observedWikis();
     const store = await makeIndexedStore(wikis);
     // 14 raw requests in: past the first two repos, inside a later one.
@@ -1462,7 +1396,7 @@ describe("poller: wiki steady-state profile and the observed wall", () => {
       expect(summary).toContain("0 failed");
     }
     // The run stopped rather than grinding every remaining repo into the wall.
-    expect(con.lines.some((l) => l.includes("out of subrequests (observed)"))).toBe(true);
+    expect(con.lines.some((l) => l.includes("Out of subrequests (observed)"))).toBe(true);
 
     const ordered = rotateReposForRun(OBSERVED_REPOS, TICK);
     const walked = ordered.filter((r) => multi.rawFor(r).length > 0);
@@ -1527,7 +1461,7 @@ describe("poller: wiki steady-state profile and the observed wall", () => {
     // Both repos were walked — a blip does not end the run.
     expect(multi.rawFor("acme/r00").length).toBeGreaterThan(0);
     expect(multi.rawFor("acme/r01").length).toBeGreaterThan(0);
-    expect(con.lines.some((l) => l.includes("out of subrequests (observed)"))).toBe(false);
+    expect(con.lines.some((l) => l.includes("Out of subrequests (observed)"))).toBe(false);
     for (const repo of ["acme/r00", "acme/r01"]) {
       expect(con.summaryFor(repo)).toContain("0 failed");
       expect(con.summaryFor(repo)).not.toContain("0 inconclusive");

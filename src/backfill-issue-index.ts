@@ -41,20 +41,11 @@ import { processAndUpsertIssue, type GitHubIssueData } from "./pipeline.js";
  *     25th candidate, not on any property of the item
  *   - `limit=15` -> `failed=0` on all 8 calls
  *
- * The 24 / 25 boundary is what the cost is read off. With a 1000-subrequest
- * invocation budget, per-candidate cost `c`, and per-call fixed cost `O`
- * (`fetchHighestItemNumber` plus the scan-chunk D1 queries; since issue #309 also
- * at most one App installation token request, within the range of `O` below):
- *
- *   24c + O <= 1000 < 25c + O   =>   c ≈ 40  (39.2 .. 41.7 for O in 0..20)
- *
- * ~40 subrequests per candidate, against ~6 logical binding calls per candidate
- * in this module's code path (GitHub fetch 1 / store DO 2 / Workers AI 1 /
- * Vectorize 1 / D1 1). One logical call therefore does not equal one
- * subrequest here, and **which binding accounts for the difference is not
- * identified** — do not infer a mechanism from these numbers, only a budget.
- * `MAX_COMMENT_FETCHES_PER_REPO_PER_RUN` in `./poller.ts` carries the same
- * shape of correction, from `~3-5` down to a measured value.
+ * The 24 / 25 boundary is what the cost is read off. A candidate spends 2 external
+ * requests — the GitHub fetch and the Workers AI embed — out of the 50 one Workers
+ * Free invocation has (`INVOCATION_LIMITS` in `./run-budget.ts`), after the 1 of
+ * `fetchHighestItemNumber`: the 25th candidate's embed is the 51st. Since issue #309
+ * an App installation token request may take one more.
  *
  * These figures cannot be re-measured: the #210 sweep took all 6 indexed
  * repositories to 100% coverage, so no candidates remain to consume budget.
@@ -68,12 +59,9 @@ import { processAndUpsertIssue, type GitHubIssueData } from "./pipeline.js";
  *  15 is the largest value **measured** to complete with `failed=0`. */
 export const DEFAULT_INDEX_BACKFILL_LIMIT = 15;
 
-/** Hard ceiling on the per-call candidate budget. At c ≈ 40 the arithmetic
- *  ceiling is 1000 / 40 ≈ 24, so 20 keeps ~15% headroom under it. 20 is
- *  **arithmetic only — never measured**; 15 (the default above) is the measured
- *  value. The previous ceiling of 100 was unreachable: any call near it failed
- *  as a whole, which is the kind of limit that drops the next operator into the
- *  same hole. */
+/** Hard ceiling on the per-call candidate budget. 20 candidates take 42 of the 50
+ *  external requests; **arithmetic only, never measured** — 15 (the default above) is
+ *  the measured value. */
 export const MAX_INDEX_BACKFILL_LIMIT = 20;
 
 /** Issue numbers covered by one indexed-set query. */

@@ -1,5 +1,6 @@
 import type { Env, DocRecord, WikiDocRecord } from './types.js';
 import { githubReadToken } from './github-app-auth.js';
+import type { Fetcher } from './run-budget.js';
 import { prepareEmbeddingInput, sha256Hex } from './pipeline/hash.js';
 import {
   DOC_SPARSE_INDEX_VERSION, gitBlobSha, prepareSparseSource,
@@ -71,9 +72,9 @@ async function readBounded(response: Response, limit: number): Promise<string> {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
 }
 
-export async function fetchDocBlob(repo: string, sha: string, token: string, maxBytes?: number): Promise<string> {
+export async function fetchDocBlob(repo: string, sha: string, token: string, maxBytes?: number, fetcher: Fetcher = fetch): Promise<string> {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new SourceVersionError('Not a Git blob SHA');
-  const response = await fetch(`https://api.github.com/repos/${repo}/git/blobs/${sha}`, {
+  const response = await fetcher(`https://api.github.com/repos/${repo}/git/blobs/${sha}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
       'User-Agent': 'github-rag-mcp/0.1.0', 'X-GitHub-Api-Version': '2022-11-28' },
   });
