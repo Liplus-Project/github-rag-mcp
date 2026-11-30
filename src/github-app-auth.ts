@@ -20,10 +20,12 @@
  * Subrequests: at most one successful token request per invocation, because an
  * invocation is far shorter than a token's hour. A failed request ends a cron
  * invocation at dispatch; after dispatch, it stands in for the read that did not
- * happen, so it adds nothing to the per-surface budgets in `./poller.ts`.
+ * happen. The cron passes its run budget's `fetch`, which counts the request
+ * (`./run-budget.ts`).
  */
 
 import type { Env } from "./types.js";
+import type { Fetcher } from "./run-budget.js";
 
 export type GitHubReadEnv = Pick<
   Env,
@@ -60,10 +62,13 @@ export function hasGitHubReadCredential(env: GitHubReadEnv): boolean {
 }
 
 /** Token for one GitHub read. Throws when the App is configured but unusable. */
-export async function githubReadToken(env: GitHubReadEnv): Promise<string> {
+export async function githubReadToken(
+  env: GitHubReadEnv,
+  fetcher: Fetcher = fetch,
+): Promise<string> {
   if (env.GITHUB_APP_PRIVATE_KEY === undefined) return env.GITHUB_TOKEN;
   try {
-    return await installationToken(env, env.GITHUB_APP_PRIVATE_KEY);
+    return await installationToken(env, env.GITHUB_APP_PRIVATE_KEY, fetcher);
   } catch (err) {
     // Logged here because some callers report a failed read without its cause.
     console.error(
@@ -74,7 +79,11 @@ export async function githubReadToken(env: GitHubReadEnv): Promise<string> {
   }
 }
 
-async function installationToken(env: GitHubReadEnv, privateKey: string): Promise<string> {
+async function installationToken(
+  env: GitHubReadEnv,
+  privateKey: string,
+  fetcher: Fetcher,
+): Promise<string> {
   const appId = env.GITHUB_APP_ID?.trim() ?? "";
   const installationId = env.GITHUB_APP_INSTALLATION_ID?.trim() ?? "";
   if (!/^\d+$/.test(appId) || !/^\d+$/.test(installationId)) {
@@ -94,7 +103,7 @@ async function installationToken(env: GitHubReadEnv, privateKey: string): Promis
   }
 
   const jwt = await signAppJwt(appId, privateKey);
-  const resp = await fetch(
+  const resp = await fetcher(
     `https://api.github.com/app/installations/${installationId}/access_tokens`,
     {
       method: "POST",

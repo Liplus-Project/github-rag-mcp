@@ -65,9 +65,8 @@ binding = "AI"
 
 # Cron Triggers — hourly fallback poll (primary updates via webhook).
 # Each surface group runs in its own invocation so it gets a fresh Workers
-# subrequest budget. Bundling comments + diffs together still tripped the
-# per-Worker limit (issue #122) because each upsert fans out to Store DO +
-# Vectorize + D1 FTS + AI embed.
+# subrequest budget (src/run-budget.ts). Bundling comments + diffs together still
+# tripped the per-Worker limit (issue #122).
 #   :00 — light surfaces  (issues, releases, docs)
 #   :15 — comments surface (pollComments)
 #   :30 — diffs surface    (pollDiffs)

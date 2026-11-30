@@ -9,6 +9,7 @@
 
 import type { Env, DiffRecord, DiffFileStatus } from "../types.js";
 import { upsertFtsRow } from "../fts.js";
+import type { Fetcher } from "../run-budget.js";
 import { prepareDiffEmbeddingInput } from "./hash.js";
 import {
   generateEmbeddingBatch,
@@ -47,19 +48,22 @@ export interface DiffUpsertResult {
   /** Files the caller's `indexedFilePaths` set already listed, so this call left
    *  them alone. Zero when the caller passed no resume set. */
   alreadyIndexed: number;
-  /** Files with a patch, not in the resume set, that `maxFiles` kept this call
-   *  from attempting. Non-zero means the commit is *partially* indexed and the
+  /** Files with a patch, not in the resume set, that `maxFiles` or `maxBatches`
+   *  kept this call from attempting. Non-zero means the commit is *partially* indexed and the
    *  caller must not treat it as done. Zero when the caller set no bound. */
   deferred: number;
 }
 
-/** Bounds a single `processAndUpsertCommitDiff` call. Both fields absent = index
+/** Bounds a single `processAndUpsertCommitDiff` call. All fields absent = index
  *  every file with a patch, which is what the webhook path wants: it handles one
  *  push per invocation and has the whole subrequest budget to itself. */
 export interface DiffUpsertOptions {
   /** Upper bound on files this call indexes. Files past it are reported as
    *  `deferred` rather than dropped — the caller resumes them on a later run. */
   maxFiles?: number;
+  /** Upper bound on Workers AI batch calls. Files in batches past it are reported
+   *  as `deferred`, like files past `maxFiles`. */
+  maxBatches?: number;
   /** File paths already on the index for this commit. Passing them is what makes
    *  a bounded call *resume* instead of re-indexing the same prefix forever. */
   indexedFilePaths?: ReadonlySet<string>;
@@ -75,10 +79,11 @@ export async function fetchCommitDetail(
   repo: string,
   sha: string,
   token: string,
+  fetcher: Fetcher = fetch,
 ): Promise<GitHubCommitDetail> {
   const url = `https://api.github.com/repos/${repo}/commits/${sha}`;
 
-  const resp = await fetch(url, {
+  const resp = await fetcher(url, {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -123,7 +128,8 @@ function normaliseFileStatus(status: string): DiffFileStatus {
  * Flow:
  *   1. Filter `files[]` to those with a textual `patch` (binary / oversized files are skipped).
  *   2. Drop files the caller's `indexedFilePaths` resume set already lists, then
- *      take at most `options.maxFiles` of what remains.
+ *      take at most `options.maxFiles` of what remains (and, once batched, at most
+ *      `options.maxBatches` batches).
  *   3. Build embedding inputs = commit message + file path + patch, truncated.
  *   4. Batch-embed inputs via Workers AI (chunked by `planEmbeddingBatches`, which
  *      splits on input count times longest input rather than on a file count).
@@ -182,7 +188,7 @@ export async function processAndUpsertCommitDiff(
   // Bound what this call attempts. The remainder is reported, not dropped.
   const limit = Math.max(0, options.maxFiles ?? pending.length);
   const indexable = pending.slice(0, limit);
-  const deferred = pending.length - indexable.length;
+  let deferred = pending.length - indexable.length;
 
   if (indexable.length === 0) {
     return { embedded: 0, skipped, failed: 0, batches: 0, alreadyIndexed, deferred };
@@ -205,7 +211,10 @@ export async function processAndUpsertCommitDiff(
   // before this one bounded the *sum* of the inputs and kept being rejected at the
   // same batches: the endpoint pads each slot to the longest input, so the sum never
   // appears in the charge, whatever unit it is summed in (#246).
-  for (const { start, end } of planEmbeddingBatches(allInputs)) {
+  const plan = planEmbeddingBatches(allInputs).slice(0, options.maxBatches);
+  deferred += indexable.length - (plan.at(-1)?.end ?? 0);
+
+  for (const { start, end } of plan) {
     const chunk = indexable.slice(start, end);
     const inputs = allInputs.slice(start, end);
     batches++;

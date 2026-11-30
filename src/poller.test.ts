@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Env } from "./types.js";
+import { INVOCATION_LIMITS } from "./run-budget.js";
 import {
   MAX_EMBEDDING_INPUT_CHARS,
   TOKEN_OVERHEAD_PER_INPUT,
@@ -550,17 +551,16 @@ describe("poller: pollDiffs forward watermark / retry boundary", () => {
 });
 
 describe("poller: diffFileBudgetPerPhase", () => {
-  /** Subrequests the surface would spend in the worst case at a given repo count,
-   *  reproducing the arithmetic the constants document: every phase of every repo
-   *  fills its file budget, and each file costs 3 plus the phase's fixed overhead. */
+  /** Internal subrequests the per-phase caps add up to at a given repo count: every
+   *  phase of every repo fills its file budget, and each file costs 3 plus the phase's
+   *  fixed overhead. What stops a run before a limit is `RunBudget`, not this cap. */
   const worstCaseSubrequests = (repoCount: number): number =>
     repoCount * 2 * (diffFileBudgetPerPhase(repoCount) * 3 + 20);
 
-  it("keeps the whole invocation inside the 1000-subrequest ceiling", () => {
-    // The production list is 6. The ceiling holds up to 14 repos; past that the
-    // floor below wins on purpose and the overrun is preferred to a stall.
+  it("shares the internal limit out over every phase", () => {
+    // Past 14 repos the floor below wins on purpose.
     for (const repoCount of [1, 2, 3, 5, 6, 8, 10, 12, 14]) {
-      expect(worstCaseSubrequests(repoCount)).toBeLessThanOrEqual(1000);
+      expect(worstCaseSubrequests(repoCount)).toBeLessThanOrEqual(INVOCATION_LIMITS.internal);
     }
   });
 
@@ -574,7 +574,7 @@ describe("poller: diffFileBudgetPerPhase", () => {
     // (#246) left it at 2: on a batch of equal inputs the two formulas agree, and
     // maximal inputs is the case this floor is read off. At 2 the sum is exactly 3,
     // so this holds without slack and a further tightening of the batch axis fails
-    // here rather than silently overrunning the invocation budget.
+    // here.
     const maxBytesPerInput = MAX_EMBEDDING_INPUT_CHARS * 3;
     const minFilesPerBatch = Math.floor(
       WORKERS_AI_BATCH_CONTEXT_LIMIT / (maxBytesPerInput + TOKEN_OVERHEAD_PER_INPUT),
@@ -600,9 +600,7 @@ describe("poller: diffFileBudgetPerPhase", () => {
   });
 
   it("never returns a budget of zero, however long the repo list", () => {
-    // Zero would stall every diff watermark permanently — the failure shape the
-    // budget exists to remove. Overrunning the subrequest ceiling is recoverable
-    // on the next cron; a permanent stall is not.
+    // Zero would stall every diff watermark permanently.
     for (const repoCount of [40, 400, 4000]) {
       expect(diffFileBudgetPerPhase(repoCount)).toBeGreaterThanOrEqual(5);
     }
