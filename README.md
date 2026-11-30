@@ -277,27 +277,13 @@ Search past PR review judgments about a specific topic:
 
 ## Repository Structure
 
-```text
-src/
-  index.ts
-  mcp.ts
-  oauth.ts
-  webhook.ts
-  pipeline.ts
-  github-ip.ts
-  poller.ts
-  store.ts
-  types.ts
-docs/
-  0-requirements.md
-  0-requirements.ja.md
-  1-memory-philosophy.md
-  1-memory-philosophy.ja.md
-  installation.md
-  installation.ja.md
-mcp-server/
-wrangler.toml
-```
+- `src/` — Cloudflare Worker implementation, with its tests alongside
+  - `src/pipeline/` — ingest and embedding pipeline, per content type
+- `mcp-server/` — local MCP bridge package that connects clients to the Worker
+- `migrations/` — D1 schema migrations
+- `docs/` — requirements, specifications, evaluation records, and the installation guide
+- `scripts/` — tool-contract generation, release version sync, and evaluation scripts
+- `experiments/` — fixed inputs and recorded results of the evaluations
 
 ## Related
 
