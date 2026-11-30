@@ -145,6 +145,32 @@ echo "<github-token>" | wrangler secret put GITHUB_TOKEN
 echo "<webhook-secret>" | wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
+`GITHUB_TOKEN` authenticates the admin endpoints. It is also the token the Worker reads GitHub with until the GitHub App below is configured.
+
+### GitHub App for the Worker's GitHub reads
+
+A personal token stops working when its owner loses access. To read GitHub as the organization instead, use the installation token of a GitHub App the organization owns. A human performs these steps. Never put the private key in chat, an issue, a commit, or `[vars]`.
+
+1. In the settings of the organization-owned App, confirm the read permissions of section 4 and that it is installed on the organization.
+2. Set `GITHUB_APP_ID` and `GITHUB_APP_INSTALLATION_ID` under `[vars]` in `wrangler.toml`, and deploy. They are not secret. The repository carries the values of the Liplus-Project deployment (App `liplus-rag-mcp-org`); replace them for your own deployment. The installation ID is the number at the end of the URL of the installation's settings page.
+3. On the App settings page, under **Private keys**, choose **Generate a private key**. A `.pem` file is downloaded. No conversion is needed.
+4. Register the file as the Worker secret, from the repository root. Pipe the file: the interactive prompt takes a single line.
+
+   ```bash
+   npx wrangler secret put GITHUB_APP_PRIVATE_KEY < path/to/downloaded.private-key.pem
+   ```
+
+   ```powershell
+   Get-Content -Raw path\to\downloaded.private-key.pem | npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+   ```
+
+5. Delete the downloaded file.
+6. Watch the next crons with `npx wrangler tail`: no `GitHub App installation token unavailable` and no `401`, and the watermarks advance.
+
+From registration on, GitHub reads use the installation token only. If it cannot be obtained, the reads fail and the reason is logged; they do not fall back to `GITHUB_TOKEN`. To return to `GITHUB_TOKEN`, run `npx wrangler secret delete GITHUB_APP_PRIVATE_KEY`.
+
+If a public repository outside the installation's selection turns out to be unreadable (404 or 403 in the log), add it to the installation's repositories.
+
 ## 6. Configure variables
 
 Set `POLL_REPOS` to a comma-separated list of repositories.
@@ -497,7 +523,11 @@ The release `published` event, metadata synchronization, public access, prerelea
 
 ### `GITHUB_TOKEN not configured`
 
-The worker secret is missing or misconfigured.
+Neither worker secret that can read GitHub (`GITHUB_APP_PRIVATE_KEY`, `GITHUB_TOKEN`) is set.
+
+### `GitHub App installation token unavailable`
+
+`GITHUB_APP_PRIVATE_KEY` is registered, but no token could be obtained. The rest of the line is the reason: an unreadable key, a missing `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID`, or GitHub's answer (401: the key does not belong to the App, or was deleted; 404: wrong installation ID; 403: the installation is suspended).
 
 ### `POLL_REPOS not configured`
 
@@ -505,7 +535,7 @@ The plain-text variable is missing.
 
 ### GitHub API 401 or 403
 
-The token is expired or missing required scopes.
+The token in use is expired, or lacks a permission or a repository. With `GITHUB_APP_PRIVATE_KEY` registered, check the App installation; otherwise check `GITHUB_TOKEN`.
 
 ### OAuth callback fails
 
@@ -520,4 +550,4 @@ The GitHub App callback URL does not exactly match the worker callback URL.
 
 Migration 0009 must precede these operator endpoints and enable. Default-off ingest and search need no new schema. Keep `DOC_SPARSE_CONTEXT_ENABLED="false"` while preparing. The authenticated `POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc` endpoint defaults to plan; use `apply=true` only after reading the plan and confirming the Time Travel bookmark/recovery scope (full export failed on FTS/virtual tables in the 2026-10-13 operator check; no restore was executed). Process at most 10 sources and 1 MiB decoded source bytes per call, pass the returned `next_cursor` as `cursor`, and examine conflicts/errors before continuing. Use `type=wiki_doc` separately. `POST /admin/doc-sparse-stats?repo=owner/repo&type=doc` reports coverage of indexed prefix owners. See [the complete contract](6-full-sparse-sources.ja.md) for limits and rollout boundaries. Neither operation embeds or changes retrieval.
 
-Send the existing Worker secret value in the `GITHUB_TOKEN` header to both sparse operator endpoints. Authentication requires an exact match and returns 401 for an unset or empty secret. Dedicated tokens and Authorization bearer credentials are rejected. No additional secret provisioning is required. GitHub source acquisition still uses `GITHUB_TOKEN`; existing older admin authentication is unchanged. Keep secret values out of configuration files and chat.
+Send the existing Worker secret value in the `GITHUB_TOKEN` header to both sparse operator endpoints. Authentication requires an exact match and returns 401 for an unset or empty secret. Dedicated tokens and Authorization bearer credentials are rejected. No additional secret provisioning is required. GitHub source acquisition uses the Worker GitHub read token (section 5); existing older admin authentication is unchanged. Keep secret values out of configuration files and chat.

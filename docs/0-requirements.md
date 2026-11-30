@@ -579,6 +579,28 @@ Requirements:
   URI set covers every localhost callback URI requested for the current OAuth
   flow; otherwise register a replacement client before authorization
 
+### Worker GitHub reads (issue #309)
+
+The Worker's own GitHub reads (the cron poller, the push webhook, and the admin
+repair endpoints) use a token that belongs to the organization, not to a person, so
+that losing a personal account does not stop indexing.
+
+| Item | Requirement |
+|---|---|
+| Token | Installation token of an organization-owned GitHub App. The Worker signs an App JWT (RS256, WebCrypto) and exchanges it at `POST /app/installations/{id}/access_tokens` |
+| Settings | `GITHUB_APP_ID` and `GITHUB_APP_INSTALLATION_ID` in `[vars]` (not secret). `GITHUB_APP_PRIVATE_KEY` is a Worker secret; the PKCS#1 PEM GitHub issues works unconverted, and so does PKCS#8 |
+| Key not registered | Reads use `GITHUB_TOKEN`, as before this issue |
+| Key registered, token unavailable | The failure is logged and the read fails. No fallback to `GITHUB_TOKEN`. A blank or unreadable key and missing IDs count as unavailable. A cron invocation ends after one failed request, before any repository; the wiki cron reads no GitHub API and is not affected. A push webhook or admin call fails per read as it does on a GitHub error |
+| Cache | Memory of the isolate only, reused until 5 minutes before expiry (tokens last one hour). Never written to KV, D1, a Durable Object, a log, or a response |
+| Subrequests | At most one successful token request per invocation, counted in the surface budgets. A failed one takes the place of the read it was for |
+| Out of scope | MCP tool calls read GitHub with the signed-in user's OAuth token. Admin endpoint authentication stays an exact match on the `GITHUB_TOKEN` header, with no dedicated secret (issue #286) |
+
+GitHub answers these lists with `Vary: Authorization`, and the same list returned
+different ETags with and without a token (observed 2026-11-30; two installation tokens
+were not compared). A stored ETag may therefore stop matching when the token renews.
+That costs a full response where a 304 was possible. The budgets already count the full
+path, and the retry rules do not depend on a 304.
+
 ### Bridge OAuth recovery (issue #250)
 
 The local bridge reads shared token storage on each credential request, including
@@ -820,7 +842,7 @@ The source `docs/_Sidebar.md` must link the existing Feedback Memory EN/JA pages
 
 Issue #284 adds a default-off storage/operator foundation; its contract is [Full sparse sources](6-full-sparse-sources.ja.md). It preserves the prefix corpus, default retrieval, graph and vector count. Matched retrieval remains #281.
 
-The two sparse operator endpoints require an exact match between the `GITHUB_TOKEN` header and the existing Worker `GITHUB_TOKEN` secret, and return 401 when the secret is unset or empty. Dedicated tokens and Authorization bearer credentials are not accepted; GitHub source fetching retains `GITHUB_TOKEN`. Version repair and owner writes share a D1 batch guarded by the prefix revision, including default-off updates.
+The two sparse operator endpoints require an exact match between the `GITHUB_TOKEN` header and the existing Worker `GITHUB_TOKEN` secret, and return 401 when the secret is unset or empty. Dedicated tokens and Authorization bearer credentials are not accepted; GitHub source fetching uses the Worker GitHub read token (issue #309). Version repair and owner writes share a D1 batch guarded by the prefix revision, including default-off updates.
 # Explicit matched document context (#281)
 
 Legacy code/trigram prefix evidence is retained for both unprepared and prepared owners, with the same canonical metadata scope before LIMIT. No full code storage/index is added. The strict code arm uses the same rank constant and deduplicates to one vote per vector. Code-only prefix hits without a full natural-language position keep their base text with `code_only_prefix` rather than claiming a matched excerpt. Coverage is an earlier SELECT observation, not a guaranteed shared snapshot with the subsequent candidate batch.

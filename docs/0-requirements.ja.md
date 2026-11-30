@@ -574,6 +574,27 @@ Requirements:
   OAuth flow で要求する localhost callback URI を全て含む場合だけ再利用し、
   含まない場合は authorization 前に client registration を置き換える
 
+### Worker の GitHub 読み取り（issue #309）
+
+Worker 自身の GitHub 読み取り（cron poller、push webhook、管理用の修復 endpoint）は、
+個人ではなく組織に属する token を使う。個人アカウントが使えなくなっても索引を止めない
+ためである。
+
+| 項目 | 要求 |
+|---|---|
+| token | 組織所有の GitHub App のインストールトークン。Worker が App の JWT（RS256、WebCrypto）に署名し、`POST /app/installations/{id}/access_tokens` で交換する |
+| 設定 | `GITHUB_APP_ID` と `GITHUB_APP_INSTALLATION_ID` は `[vars]`（秘密ではない）。`GITHUB_APP_PRIVATE_KEY` は Worker secret。GitHub が発行する PKCS#1 の PEM を変換せずに使え、PKCS#8 も使える |
+| 鍵が未登録 | 本 issue 以前と同じく `GITHUB_TOKEN` で読む |
+| 鍵が登録済みで token を取得できない | エラーをログに出し、その読み取りは失敗する。`GITHUB_TOKEN` へは切り替えない。空や読めない鍵、ID の欠落も取得できない扱い。cron は失敗した 1 回の request で、どの repository にも進まず終わる。wiki cron は GitHub API を読まないので影響を受けない。push webhook と管理呼び出しは、GitHub のエラーのときと同じく読み取り単位で失敗する |
+| cache | isolate のメモリだけに置き、失効の 5 分前まで使い回す（token の寿命は 1 時間）。KV、D1、Durable Object、ログ、応答には書かない |
+| subrequest | 成功する token request は 1 invocation あたり最大 1 回で、各 surface の予算に数える。失敗した request は、本来の読み取りの代わりに数える |
+| 対象外 | MCP tool の GitHub 読み取りは、サインインした利用者の OAuth token のまま。管理 endpoint の認証は `GITHUB_TOKEN` ヘッダの完全一致のままで、専用の secret は作らない（issue #286） |
+
+GitHub はこれらの一覧に `Vary: Authorization` を返し、同じ一覧でも token の有無で ETag が
+変わった（2026-11-30 に観測。インストールトークン同士の比較はしていない）。このため token が
+更新されると、保存した ETag が一致しなくなることがある。その場合は 304 で済むところが通常の
+応答になる。予算はもともと通常の応答を前提に数えており、retry の規則も 304 に依存しない。
+
 ### Bridge OAuth recovery（issue #250）
 
 ローカル bridge は credential を取得するたびに共有 token ファイルを読み、別の
@@ -797,7 +818,7 @@ source の `docs/_Sidebar.md` は既存 Feedback Memory EN/JA ページを参照
 
 #284 は既定 off の保存・operator 基盤を追加する。[全文 sparse source 契約](6-full-sparse-sources.ja.md)に従い prefix corpus、既定検索、graph、vector 数を維持する。matched 検索は #281 の別作業。
 
-sparse operator の 2 経路は既存 Worker secret と `GITHUB_TOKEN` ヘッダの完全一致で認証し、secret が未設定・空なら401。専用 token と Authorization bearer は受け入れない。GitHub source 取得は従来の `GITHUB_TOKEN` を使う。既定 off の更新を含め、prefix revision CAS により版修復と owner 保存を同一 D1 batch に結ぶ。
+sparse operator の 2 経路は既存 Worker secret と `GITHUB_TOKEN` ヘッダの完全一致で認証し、secret が未設定・空なら401。専用 token と Authorization bearer は受け入れない。GitHub source 取得は Worker の GitHub 読み取り token を使う（issue #309）。既定 off の更新を含め、prefix revision CAS により版修復と owner 保存を同一 D1 batch に結ぶ。
 # 明示的な文書一致コンテキスト (#281)
 
 legacy code/trigram prefix 証拠は、未準備と準備済み owner の両方に共通 scope を LIMIT 前に適用して保持する。独立した全文 code storage/index は追加しない。code strict arm を他 arm と同じ順位定数で統合し、一資料一票を維持する。全文 nat の位置がない code-only prefix 候補は `code_only_prefix` 理由で原文抜粋をせず既存本文を返す。coverage は先行 SELECT の観測値であり、後続候補 batch と同一 snapshot を保証しない。

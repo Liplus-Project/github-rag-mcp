@@ -30,6 +30,7 @@
  */
 
 import type { Env } from "./types.js";
+import { githubReadToken } from "./github-app-auth.js";
 
 /** Rows examined per call, unless the caller lowers it. */
 export const DEFAULT_ISSUE_STATE_LIMIT = 200;
@@ -204,7 +205,7 @@ export async function backfillIssueState(
   const limit = options.limit ?? DEFAULT_ISSUE_STATE_LIMIT;
   const cursor = options.cursor ?? 0;
 
-  const openNumbers = await fetchOpenItemNumbers(repo, env.GITHUB_TOKEN);
+  const openNumbers = await fetchOpenItemNumbers(repo, await githubReadToken(env));
 
   const rows = await selectIndexedOpenRows(env.DB_FTS, repo, cursor, limit);
   const stale = rows.filter((r) => !openNumbers.has(r.number));

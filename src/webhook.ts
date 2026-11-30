@@ -8,6 +8,7 @@ import { docSparseEnabled, gitBlobSha } from "./doc-sparse.js";
  */
 
 import type { Env } from "./types.js";
+import { githubReadToken } from "./github-app-auth.js";
 import { isGitHubWebhookIP } from "./github-ip.js";
 import {
   processAndUpsertIssue,
@@ -458,7 +459,7 @@ export async function handlePushEvent(
     if (!sha) continue;
 
     try {
-      const detail = await fetchCommitDetail(repo, sha, env.GITHUB_TOKEN);
+      const detail = await fetchCommitDetail(repo, sha, await githubReadToken(env));
       const result = await processAndUpsertCommitDiff(env, storeStub, repo, detail);
       diffsEmbedded += result.embedded;
       diffsSkipped += result.skipped;
@@ -501,7 +502,7 @@ export async function handlePushEvent(
   // Process added/modified doc files
   for (const path of addedOrModified) {
     try {
-      const content = await fetchFileContent(repo, path, env.GITHUB_TOKEN);
+      const content = await fetchFileContent(repo, path, await githubReadToken(env));
 
       // Enabled ownership records the actual Git blob version of the fetched text.
       // Default-off ingest keeps its existing HEAD commit stand-in.

@@ -1,4 +1,5 @@
 import type { Env, DocRecord, WikiDocRecord } from './types.js';
+import { githubReadToken } from './github-app-auth.js';
 import { prepareEmbeddingInput, sha256Hex } from './pipeline/hash.js';
 import {
   DOC_SPARSE_INDEX_VERSION, gitBlobSha, prepareSparseSource,
@@ -141,7 +142,7 @@ export async function backfillDocSparse(env: Env, opts: SparseBackfillOptions) {
       if (remaining < 1) { stopped = true; budgetExhausted = true; break; }
       let body: string;
       try {
-        body = prefix.type === 'doc' ? await fetchDocBlob(opts.repo, version, env.GITHUB_TOKEN, remaining)
+        body = prefix.type === 'doc' ? await fetchDocBlob(opts.repo, version, await githubReadToken(env), remaining)
           : await readBounded(await fetch(`https://raw.githubusercontent.com/wiki/${opts.repo}/${encodeURIComponent(prefix.doc_path)}.${(record as WikiDocRecord).extension}`, {
             headers: { 'User-Agent': 'github-rag-mcp/0.1.0' },
           }), remaining);

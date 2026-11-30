@@ -331,6 +331,46 @@ describe('bounded operator backfill', () => {
     expect((fetchOptions.headers as Record<string, string>).Authorization).toBe('Bearer test-github-fetch');
   });
 
+  // Runs in workerd: the PKCS#1 wrapping is checked against the runtime's own WebCrypto.
+  it('reads blobs with the App installation token while admin auth stays on GITHUB_TOKEN', async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey) as ArrayBuffer);
+    const pem = `-----BEGIN RSA PRIVATE KEY-----
+${btoa(String.fromCharCode(...pkcs8.slice(26)))}
+-----END RSA PRIVATE KEY-----`;
+    const live = { ...runtime(), GITHUB_TOKEN: 'test-admin', GITHUB_APP_ID: '4242', GITHUB_APP_INSTALLATION_ID: '99',
+      GITHUB_APP_PRIVATE_KEY: pem } as Env;
+    const { record } = await seed('sparse/app-auth', 'sparse-app-auth', 'app source');
+    const post = (token: string) => handleDocSparseAdmin(new Request(
+      'http://test/admin/backfill-doc-sparse?repo=sparse/app-auth&type=doc', { method: 'POST', headers: { GITHUB_TOKEN: token } }), live);
+    const authorizations: string[] = [];
+    let issue = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      authorizations.push((init.headers as Record<string, string>).Authorization);
+      if (!url.endsWith('/app/installations/99/access_tokens')) {
+        return Response.json({ sha: record.blobSha, encoding: 'base64', content: btoa('app source') });
+      }
+      return issue ? Response.json({ token: 'test-installation', expires_at: new Date(Date.now() + 3600_000).toISOString() })
+        : new Response('refused', { status: 401 });
+    }));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await (await post('test-admin')).json()).toMatchObject({ counts: { retryable_error: 1 }, next_cursor: 0 });
+    expect(authorizations).toHaveLength(1);
+    expect(JSON.stringify(error.mock.calls)).toContain('installation token unavailable');
+    error.mockRestore();
+
+    issue = true;
+    expect((await post('test-installation')).status).toBe(401);
+    expect(await (await post('test-admin')).json()).toMatchObject({ counts: { success: 1 } });
+    expect(authorizations).toHaveLength(3);
+    expect(authorizations[2]).toBe('Bearer test-installation');
+    const [header, payload, signature] = authorizations[1].replace('Bearer ', '').split('.');
+    expect(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', pair.publicKey,
+      Uint8Array.from(atob(signature.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)),
+      new TextEncoder().encode(`${header}.${payload}`))).toBe(true);
+  });
+
   it('plans without writes, applies a legacy prefix without embedding, and skips a rerun', async () => {
     const { record } = await seed('sparse/backfill', 'sparse-backfill', 'backfill body', true);
     const live = runtime(false); mockBlob('backfill body', record.blobSha);
