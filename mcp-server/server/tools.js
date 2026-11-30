@@ -46,7 +46,8 @@ export const TOOLS = [
       "migrated before and may be again, so do not store one for later use. " +
       "Two retrieval axes are reported separately, never fused into one ranking. results is the keyword axis " +
       "(dense + sparse, scored and ranked; count counts these). graph_results is the relationship axis, " +
-      "present only with graph_expand: true — candidates reached through the Decision-Structure mention graph, " +
+      "present only with graph_expand: true — candidates reached through the relationship graph " +
+      "(wiki Decision-Structure mentions and issue / PR \"## Related Issues\" lines), " +
       "ordered by graph_hop ascending and carrying no score (the graph has no relevance value to report; " +
       "absence of a score is not a score of zero). Triage: appearing on BOTH axes is the strongest signal — " +
       "two independent paths agreed. Keyword axis only = the words matched. Relationship axis only = the " +

@@ -16,11 +16,20 @@ const {
   processAndUpsertCommitDiffMock,
   processAndUpsertIssueMock,
   processAndUpsertReleaseMock,
+  indexIssueEdgesMock,
 } = vi.hoisted(() => ({
   fetchCommitDetailMock: vi.fn(),
   processAndUpsertCommitDiffMock: vi.fn(),
   processAndUpsertIssueMock: vi.fn(),
   processAndUpsertReleaseMock: vi.fn(),
+  indexIssueEdgesMock: vi.fn(),
+}));
+
+// The related-issue edge write (issue #305) needs D1; its D1 behavior is covered
+// in graph.workers.test.ts. Here only the call the poller makes is observed.
+vi.mock("./graph.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./graph.js")>()),
+  indexIssueEdges: indexIssueEdgesMock,
 }));
 
 vi.mock("./pipeline.js", async (importOriginal) => {
@@ -297,6 +306,8 @@ beforeEach(() => {
   processAndUpsertCommitDiffMock.mockReset();
   processAndUpsertIssueMock.mockReset();
   processAndUpsertReleaseMock.mockReset();
+  indexIssueEdgesMock.mockReset();
+  indexIssueEdgesMock.mockResolvedValue(0);
   // Default: every issue embeds cleanly.
   processAndUpsertIssueMock.mockResolvedValue({
     embedded: true,
@@ -830,6 +841,42 @@ describe("poller: nextIssueWatermark", () => {
   it("holds the watermark when the boundary item carries no usable timestamp", () => {
     expect(nextIssueWatermark(since, candidate, "not-a-date")).toBe(since);
     expect(nextIssueWatermark(undefined, candidate, "not-a-date")).toBeUndefined();
+  });
+});
+
+describe("poller: pollRepo related-issue edges (#305)", () => {
+  it("rebuilds edges for embedded items only, from the fetched body", async () => {
+    const issues = issueSeries(3).map((i) => ({ ...i, body: `## Related Issues\n- similar: #${i.number + 10}` }));
+    const { stub } = makeStore();
+    stubIssueList(issues);
+    processAndUpsertIssueMock.mockImplementation(async (_e, _s, _r, issue: { number: number }) => ({
+      embedded: issue.number !== 2,
+      skippedUnchanged: issue.number === 2,
+      metadataUpdated: false,
+      failed: false,
+    }));
+
+    await pollRepo(REPO, env, stub);
+
+    expect(indexIssueEdgesMock.mock.calls.map((c) => [c[1], c[2], c[3]])).toEqual([
+      [REPO, 1, issues[0].body],
+      [REPO, 3, issues[2].body],
+    ]);
+  });
+
+  it("does not let a failed edge write fail the item", async () => {
+    const issues = issueSeries(1);
+    const { stub, watermarks } = makeStore();
+    stubIssueList(issues);
+    indexIssueEdgesMock.mockRejectedValue(new Error("synthetic D1 failure"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await pollRepo(REPO, env, stub);
+
+    expect(indexIssueEdgesMock).toHaveBeenCalledTimes(1);
+    // Landed item: the watermark is not held back by the edge failure.
+    expect(Date.parse(watermarks.get(REPO)!)).toBeGreaterThan(Date.parse(issues[0].updated_at));
+    errors.mockRestore();
   });
 });
 

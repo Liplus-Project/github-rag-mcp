@@ -147,7 +147,7 @@ bot (`sender.login` が `[bot]` で終わる) と trim 後 10 文字未満の bo
 | `until` | ISO 8601 文字列 | `updated_at < until` の結果だけを残します。 |
 | `include_content` | boolean | 上位 doc 結果に本文を inline する (既定 `false`)。 |
 | `vector_ids` | string[] | 保存済み本文の取得。読み出す行の `vector_id`、1 回あたり最大 50 件。他モードより優先され、指定時は `query` / `sort` と全 filter が無視されます。下記「保存済み本文の取得」参照。 |
-| `graph_expand` | boolean | opt-in の GraphRAG 拡張（search モードのみ）。`true` のとき fusion 後の上位結果を seed に Decision-Structure の mention グラフ（D1 `doc_edges`）を辿り、関連 wiki ページを `graph_hop` / `graph_from` 付きで別配列 `graph_results` として返す（下記「検索の 2 軸」参照）。既定 `false` は標準ハイブリッドの順位を保つ（グラフ未参照）。trace metadata は追加される。 |
+| `graph_expand` | boolean | opt-in の GraphRAG 拡張（search モードのみ）。`true` のとき fusion 後の上位結果を seed に関係グラフ（D1 `doc_edges`。wiki の Decision-Structure ページ間の mention エッジと、Issue / PR 本文の `## Related Issues` 行から作る型付きエッジ。型は関係ラベル）を辿り、関連 wiki ページと Issue を `graph_hop` / `graph_from` 付きで別配列 `graph_results` として返す（下記「検索の 2 軸」参照）。既定 `false` は標準ハイブリッドの順位を保つ（グラフ未参照）。trace metadata は追加される。 |
 | `graph_hops` | number | `graph_expand` のグラフ探索深度（1 または 2、既定 1）。`graph_expand` が `false` のときは無視。 |
 | `use_memory` | boolean | 既定 false。true は最大200 graph 候補を同 hop 内で learned strength 順にしてから返却上限へ絞る。keyword の score/rank は維持。 |
 
@@ -228,7 +228,7 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 | キーワード | `results`（件数は `count`） | ランカー順（RRF / rerank / 時刻ソート） | `score` / `dense_score` / `sparse_score` / `rerank_score` |
 | 関係性 | `graph_results`（件数は `graph_neighbors`） | `graph_hop` 昇順 | 無し（グラフは関連度の値を持たない） |
 
-`graph_results` は `graph_expand: true` のときだけ現れ、既定の応答にはフィールド自体がありません。各要素は識別情報に加えて `graph_hop`（seed からの距離）と `graph_from`（どの seed から辿り着いたか）を持ち、スコア系フィールドは意図的に持ちません。mention グラフにエッジ重みが無いため、スコアが無いことは 0 点ではないからです。以前は関係性由来の候補が `score: 0` の行として `results` に混ざっており、ランカーが 0 と評価した候補と区別できませんでした。
+`graph_results` は `graph_expand: true` のときだけ現れ、既定の応答にはフィールド自体がありません。各要素は識別情報に加えて `graph_hop`（seed からの距離）と `graph_from`（どの seed から辿り着いたか）を持ち、スコア系フィールドは意図的に持ちません。関係グラフにエッジ重みが無いため、スコアが無いことは 0 点ではないからです。以前は関係性由来の候補が `score: 0` の行として `results` に混ざっており、ランカーが 0 と評価した候補と区別できませんでした。
 
 消費側の triage 指針は、**両軸に出現＝独立した二経路の一致で最優先**、キーワードのみ＝語の一致、関係性のみ＝語彙は一致しないが構造的に近い、です。
 

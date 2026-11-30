@@ -353,7 +353,8 @@ export function createRagMcpServer(env: Env): McpServer {
         "migrated before and may be again, so do not store one for later use.\n" +
         "Two retrieval axes are reported separately, never fused into one ranking. results is the keyword axis " +
         "(dense + sparse, scored and ranked; count counts these). graph_results is the relationship axis, " +
-        "present only with graph_expand: true — candidates reached through the Decision-Structure mention graph, " +
+        "present only with graph_expand: true — candidates reached through the relationship graph " +
+        "(wiki Decision-Structure mentions and issue / PR \"## Related Issues\" lines), " +
         "ordered by graph_hop ascending and carrying no score (the graph has no relevance value to report; " +
         "absence of a score is not a score of zero). Triage: appearing on BOTH axes is the strongest signal — " +
         "two independent paths agreed. Keyword axis only = the words matched. Relationship axis only = the " +
@@ -1147,7 +1148,8 @@ export function createRagMcpServer(env: Env): McpServer {
 
       // ── Optional graph expansion (opt-in; default off leaves everything
       // above unchanged in ranking). Seeds from the final result set, traverses the
-      // Decision-Structure mention graph, and returns related wiki pages as a
+      // relationship graph (wiki mention edges and issue Related Issues edges,
+      // issue #305), and returns related wiki pages and issues as a
       // SEPARATE axis (issue #234) — never mixed into `results`. Best-effort:
       // any failure returns the keyword axis unchanged with an empty graph
       // axis. `queryNeighbors` already orders by hop ascending and the skip

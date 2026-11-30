@@ -1,5 +1,6 @@
 /**
- * D1 graph layer — opt-in GraphRAG over wiki Decision Structure entries.
+ * D1 graph layer — opt-in GraphRAG over wiki Decision Structure entries and the
+ * `## Related Issues` sections of issue / PR bodies.
  *
  * Layer = L4 Operations (graph retrieval surface)
  *
@@ -7,22 +8,33 @@
  * retrieval path never touches this layer; it is consulted only when the `search`
  * tool is called with `graph_expand=true`.
  *
- * Edges are deterministic slug-mention references between wiki pages: when page A's
- * content mentions page B's slug, an A→B "mention" edge is recorded. The dst vector
- * ID is computed with wikiDocVectorId() (no lookup, dangling allowed). Extraction is
- * exact string matching — no LLM, no lossy relation extraction.
+ * Two edge sources, two writers, disjoint source vector IDs:
+ *
+ * - Wiki mention edges (`indexWikiEdges`): when page A's content mentions page B's
+ *   slug, an A→B "mention" edge is recorded. Both endpoints are wiki vector IDs
+ *   (wikiDocVectorId()). The wiki is read-only now that Decision Structure writes
+ *   stopped, but the existing pages and their edges stay.
+ * - Related-issue edges (`indexIssueEdges`, issue #305): each
+ *   `- <relation>: [owner/repo]#<n> — ...` line under an issue / PR body's
+ *   `## Related Issues` heading becomes a typed edge whose `edge_kind` is the
+ *   relation label. Both endpoints are issue / PR vector IDs (vectorId()).
+ *
+ * Every dst vector ID is computed, never looked up, so an edge may dangle at a
+ * not-yet-indexed target. Extraction is exact string matching on both sources —
+ * no LLM, no lossy relation extraction.
  *
  * Traversal uses a recursive CTE (standard SQLite, no extension) and treats edges
  * as undirected so a query can reach both referencing and referenced neighbors.
  */
 
-import { wikiDocVectorId } from "./pipeline/vector-id.js";
+import { vectorId, wikiDocVectorId } from "./pipeline/vector-id.js";
 
 /** One outbound edge from a source page. */
 export interface DocEdge {
   dstVectorId: string;
   dstSlug: string;
-  edgeKind: string; // "mention" for now
+  /** "mention" for wiki edges; a `RELATED_ISSUE_RELATIONS` label for issue edges. */
+  edgeKind: string;
 }
 
 /** A neighbor produced by graph traversal. */
@@ -137,6 +149,144 @@ export async function indexWikiEdges(
   const known = await knownWikiSlugs(db, repo);
   const edges = await extractMentionEdges(repo, srcSlug, content, known);
   await upsertEdges(db, srcVectorId, repo, srcSlug, edges);
+  return edges.length;
+}
+
+/**
+ * Relation labels a `## Related Issues` line may carry (liplus-language
+ * `rules/operations/main-agent-procedures.md` Issue maturity). A line whose label
+ * is not one of these produces no edge: the label is the edge kind, and an
+ * unrecognised word is not a relation.
+ */
+export const RELATED_ISSUE_RELATIONS = [
+  "similar",
+  "previously-solved",
+  "failed-approach",
+  "supersedes",
+  "depends-on",
+] as const;
+
+/** One parsed `## Related Issues` entry, before vector IDs are computed. */
+export interface RelatedIssueRef {
+  relation: (typeof RELATED_ISSUE_RELATIONS)[number];
+  repo: string;
+  number: number;
+}
+
+const RELATED_HEADING = /^ {0,3}##[ \t]+Related Issues[ \t]*#*[ \t]*$/i;
+const ANY_HEADING = /^ {0,3}#{1,6}([ \t]|$)/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+// `- <relation>: <owner/repo>#<n>` or `- <relation>: #<n>`. The target must be the
+// first thing after the colon; the trailing explanation is not read.
+const RELATED_LINE =
+  /^\s*[-*+][ \t]+([A-Za-z][A-Za-z-]*)[ \t]*:[ \t]*(?:([A-Za-z0-9-]+\/[A-Za-z0-9._-]+))?#(\d+)(?![\w])/;
+
+/**
+ * Parse the `## Related Issues` section of an issue / PR body.
+ *
+ * The section runs from the heading to the next ATX heading of any level.
+ * Fenced code blocks are skipped, so a quoted example of the format is not read
+ * as a relation. `#<n>` with no repository is the source issue's own repository;
+ * a repository written with a different letter case than `repo` is folded onto
+ * `repo` (GitHub repository names are case-insensitive, and the vector ID hashes
+ * the string). A reference to the source issue itself is dropped.
+ */
+export function parseRelatedIssues(
+  repo: string,
+  number: number,
+  body: string | null | undefined,
+): RelatedIssueRef[] {
+  if (!body || !/related issues/i.test(body)) return [];
+  const out: RelatedIssueRef[] = [];
+  let inSection = false;
+  let fence: string | null = null;
+  for (const line of body.split(/\r?\n/)) {
+    const f = FENCE.exec(line);
+    if (fence !== null) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (f) {
+      fence = f[1];
+      continue;
+    }
+    if (RELATED_HEADING.test(line)) {
+      inSection = true;
+      continue;
+    }
+    if (ANY_HEADING.test(line)) {
+      inSection = false;
+      continue;
+    }
+    if (!inSection) continue;
+    const m = RELATED_LINE.exec(line);
+    if (!m) continue;
+    const relation = m[1].toLowerCase();
+    if (!(RELATED_ISSUE_RELATIONS as readonly string[]).includes(relation)) continue;
+    const written = m[2];
+    const dstRepo =
+      written === undefined || written.toLowerCase() === repo.toLowerCase() ? repo : written;
+    const dstNumber = Number(m[3]);
+    if (!Number.isSafeInteger(dstNumber) || dstNumber <= 0) continue;
+    if (dstRepo === repo && dstNumber === number) continue;
+    out.push({
+      relation: relation as RelatedIssueRef["relation"],
+      repo: dstRepo,
+      number: dstNumber,
+    });
+  }
+  return out;
+}
+
+/** Human-readable endpoint name for an issue / PR edge (`owner/repo#n`). */
+export function issueSlug(repo: string, number: number): string {
+  return `${repo}#${number}`;
+}
+
+/**
+ * Typed edges from an issue / PR body's `## Related Issues` section.
+ *
+ * `doc_edges` keys on (src, dst), so one target carries one edge: when two lines
+ * name the same target, the first line's relation is kept.
+ */
+export async function extractRelatedIssueEdges(
+  repo: string,
+  number: number,
+  body: string | null | undefined,
+): Promise<DocEdge[]> {
+  const edges: DocEdge[] = [];
+  const seen = new Set<string>();
+  for (const ref of parseRelatedIssues(repo, number, body)) {
+    const dstVectorId = await vectorId(ref.repo, ref.number);
+    if (seen.has(dstVectorId)) continue;
+    seen.add(dstVectorId);
+    edges.push({
+      dstVectorId,
+      dstSlug: issueSlug(ref.repo, ref.number),
+      edgeKind: ref.relation,
+    });
+  }
+  return edges;
+}
+
+/**
+ * Replace the outbound related-issue edges of one issue / PR with what its
+ * current body declares. Delete-then-insert on the source vector ID, so a body
+ * edit that drops or changes a line tears down the old edge, and a body with no
+ * section leaves the issue with no outbound edge.
+ *
+ * Called by the issue / PR ingest paths (cron poller and webhook) after the body
+ * was embedded. The edge row's `repo` is the source issue's repository, also for
+ * a cross-repository target.
+ */
+export async function indexIssueEdges(
+  db: D1Database,
+  repo: string,
+  number: number,
+  body: string | null | undefined,
+): Promise<number> {
+  const edges = await extractRelatedIssueEdges(repo, number, body);
+  await upsertEdges(db, await vectorId(repo, number), repo, issueSlug(repo, number), edges);
   return edges.length;
 }
 
