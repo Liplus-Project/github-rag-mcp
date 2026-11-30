@@ -31,6 +31,7 @@ import {
   type GitHubPRReviewCommentData,
 } from "./pipeline.js";
 import { deleteFtsRow } from "./fts.js";
+import { deleteEdgesForVector, indexIssueEdges } from "./graph.js";
 
 /**
  * Verify GitHub webhook signature using WebCrypto HMAC-SHA256.
@@ -194,8 +195,10 @@ async function fetchFileContent(
 /**
  * Handle `issues.*` and `pull_request.*` webhook events.
  *
- * For deleted events: removes the vector from Vectorize.
- * For all other actions: upserts via the shared pipeline.
+ * For deleted events: removes the vector from Vectorize, the D1 FTS5 row, and
+ * every graph edge touching the item.
+ * For all other actions: upserts via the shared pipeline, then rebuilds the
+ * item's related-issue edges when its body was embedded.
  */
 async function handleIssueOrPREvent(
   eventType: "issues" | "pull_request",
@@ -213,8 +216,11 @@ async function handleIssueOrPREvent(
 
   const number = raw.number as number;
 
-  // Handle deletion: remove from Vectorize and D1 FTS5, then acknowledge.
-  // Diff rows are append-only and therefore not covered here.
+  // Handle deletion: remove from Vectorize, D1 FTS5 and the graph edge table,
+  // then acknowledge. Diff rows are append-only and therefore not covered here.
+  // The edge teardown removes both directions: this item's own related-issue
+  // edges, and the edges other issues' `## Related Issues` lines point at it
+  // (issue #305).
   if (action === "deleted") {
     const vid = await vectorId(repo, number);
     try {
@@ -230,6 +236,14 @@ async function handleIssueOrPREvent(
     } catch (err) {
       console.error(
         `Failed to delete FTS5 row ${vid}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    try {
+      await deleteEdgesForVector(env.DB_FTS, vid);
+    } catch (err) {
+      console.error(
+        `Failed to delete graph edges for ${vid}:`,
         err instanceof Error ? err.message : String(err),
       );
     }
@@ -261,6 +275,22 @@ async function handleIssueOrPREvent(
   };
 
   const result = await processAndUpsertIssue(env, storeStub, repo, issueData);
+
+  // Related-issue edges follow the embedded body (issue #305). `embedded` is
+  // true exactly when the body changed and was indexed, so an `edited` delivery
+  // that rewrote or removed a `## Related Issues` line replaces the old edges
+  // here; a metadata-only change leaves them as they are. Best-effort, like the
+  // wiki mention edges: a failed edge write must not fail the delivery.
+  if (result.embedded) {
+    try {
+      await indexIssueEdges(env.DB_FTS, repo, number, issueData.body);
+    } catch (err) {
+      console.error(
+        `Failed to index related-issue edges for ${repo}#${number}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
 
   return jsonResponse(202, {
     received: true,
@@ -498,11 +528,11 @@ export async function handlePushEvent(
   // with it) stayed behind and the deleted doc kept surfacing in search — the
   // D1 rows are the ones users actually retrieve (issue #206).
   //
-  // No graph-edge teardown here, same as the cron reap: both endpoints of every
-  // `doc_edges` row are wiki vector IDs (`indexWikiEdges` is the only writer,
-  // and the dst ID it computes is a `wikiDocVectorId` too), so a doc vector ID
-  // is never an edge endpoint. Add the teardown if that invariant changes
-  // (issue #203).
+  // No graph-edge teardown here, same as the cron reap: every `doc_edges`
+  // endpoint is a wiki vector ID (`indexWikiEdges`) or an issue / PR vector ID
+  // (`indexIssueEdges`, issue #305), and both writers compute their dst IDs from
+  // those same schemes, so a doc vector ID is never an edge endpoint. Add the
+  // teardown if that invariant changes (issue #203).
   //
   // No per-run cap either: a push payload names its own removals, so this loop
   // is bounded by the event rather than by the accumulated backlog the cron reap

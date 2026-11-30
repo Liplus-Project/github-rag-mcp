@@ -36,7 +36,7 @@ import {
   type GitHubPRReviewCommentData,
 } from "./pipeline.js";
 import { deleteFtsRow } from "./fts.js";
-import { deleteEdgesForVector } from "./graph.js";
+import { deleteEdgesForVector, indexIssueEdges } from "./graph.js";
 
 /** GitHub API page size */
 const PER_PAGE = 100;
@@ -158,8 +158,9 @@ const MAX_DOC_DELETIONS_PER_REPO_PER_RUN = 5;
  *    - Same envelope as `MAX_DOC_FETCHES_PER_REPO_PER_RUN`: 10 items × ~5
  *      subrequests × 5 repos ≈ 250 subrequests for the releases surface.
  *    - Together with the docs cap (250) and pollRepo's existing
- *      `MAX_EMBEDDINGS_PER_RUN=50` × ~5 ≈ 250, the LIGHT_CRON worst case stays
- *      around 750 subrequests, well under the 1000 ceiling.
+ *      `MAX_EMBEDDINGS_PER_RUN=50` × ~6 ≈ 300 (the sixth is the related-issue
+ *      edge batch each embedded issue / PR writes, issue #305), the LIGHT_CRON
+ *      worst case stays around 800 subrequests, under the 1000 ceiling.
  *  Remaining releases are stored with empty bodyHash so the next cron run
  *  retries them (existing pattern in `pollReleases`).
  *
@@ -506,6 +507,23 @@ async function processIssues(
     }
 
     const result = await processAndUpsertIssue(env, storeStub, repo, issue);
+
+    // Related-issue edges follow the embedded body (issue #305): `embedded` means
+    // the body changed and was indexed, so this replaces whatever edges the
+    // previous body declared, removing them when the section is gone. Same
+    // best-effort as the webhook path and the wiki mention edges. One D1 batch
+    // per embedded item, counted in the LIGHT_CRON arithmetic at
+    // `MAX_RELEASE_UPSERTS_PER_REPO_PER_RUN`.
+    if (result.embedded) {
+      try {
+        await indexIssueEdges(env.DB_FTS, repo, issue.number, issue.body);
+      } catch (err) {
+        console.error(
+          `Failed to index related-issue edges for ${repo}#${issue.number}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
 
     if (result.skippedUnchanged) {
       skipped++;
@@ -1164,11 +1182,11 @@ export async function pollDocs(
   }
 
   // Handle deleted files: remove from Vectorize, D1 FTS5, and the structured
-  // store. No graph-edge teardown here, unlike the wiki reap: both endpoints of
-  // every `doc_edges` row are wiki vector IDs (`indexWikiEdges` is the only
-  // writer, and the dst ID it computes is a `wikiDocVectorId` too), so a doc
-  // vector ID is never an edge endpoint. Add the teardown here if that
-  // invariant changes (issue #203).
+  // store. No graph-edge teardown here, unlike the wiki reap: every `doc_edges`
+  // endpoint is a wiki vector ID (`indexWikiEdges`) or an issue / PR vector ID
+  // (`indexIssueEdges`, issue #305), and both writers compute their dst IDs
+  // from those same schemes, so a doc vector ID is never an edge endpoint. Add
+  // the teardown here if that invariant changes (issue #203).
   let removedDocs = 0;
   let deleteFailed = 0;
   let deleteBudgetExhausted = false;
