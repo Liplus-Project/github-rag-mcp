@@ -54,7 +54,7 @@ import {
   type FtsFilter,
 } from "./fts.js";
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
-import { queryNeighbors, getDocsByVectorIds, type GraphNeighbor } from "./graph.js";
+import { queryNeighbors, getDocsByVectorIds, issueSlug, type GraphNeighbor } from "./graph.js";
 import { runScan, type ScanRow } from "./scan.js";
 import {
   fetchStoredContent,
@@ -216,6 +216,41 @@ function buildResultUrl(r: ResolvedRow): string {
   return `https://github.com/${r.repo}/issues/${r.number}`;
 }
 
+/** Whether a row type is an issue / PR itself, not a comment or review on one. */
+function isIssueOrPull(type: string): boolean {
+  return type === "issue" || type === "pull_request";
+}
+
+/** Stored title of an issue / PR, or null when the store has none. Best-effort. */
+async function storedIssueTitle(
+  store: DurableObjectStub,
+  repo: string,
+  number: number,
+): Promise<string | null> {
+  try {
+    const res = await store.fetch(
+      new Request(
+        `http://store/issue?repo=${encodeURIComponent(repo)}&number=${number}`,
+      ),
+    );
+    if (!res.ok) return null;
+    return ((await res.json()) as IssueRecord).title || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Name of the seed a graph candidate was reached from: `owner/repo#n` for an
+ * issue / PR, the page slug for a wiki page, the vector ID when the payload holds
+ * neither.
+ */
+function graphSourceName(p: RowPayload | undefined, vid: string): string {
+  const r = resolveRow(p);
+  if (isIssueOrPull(r.type) && r.repo && r.number) return issueSlug(r.repo, r.number);
+  return p?.meta?.wiki_path ?? p?.ftsRow?.docPath ?? vid;
+}
+
 /**
  * One relationship-axis candidate (issue #234).
  *
@@ -255,6 +290,9 @@ export type GraphItem = {
  * `fromSlug` is the human-readable form of `neighbor.fromVectorId` (the seed
  * this candidate was reached from) resolved by the caller, which is the side
  * holding the fused payload map.
+ *
+ * An issue / PR carries no path and no title in `search_docs`: its `title` is
+ * `owner/repo#n` here, and the caller replaces it with the stored title.
  */
 export function buildGraphItem(
   neighbor: GraphNeighbor,
@@ -265,15 +303,19 @@ export function buildGraphItem(
   const repo = String(row.repo ?? "");
   const type = String(row.type ?? "");
   const path = String(row.doc_path ?? "");
+  const number = Number(row.number ?? 0);
+  const isItem = isIssueOrPull(type) && repo !== "" && number > 0;
   const url =
     type === "wiki_doc" && repo && path
       ? `https://github.com/${repo}/wiki/${path}`
       : type === "doc" && repo && path
         ? `https://github.com/${repo}/blob/HEAD/${path}`
-        : "";
+        : isItem
+          ? `https://github.com/${repo}/issues/${number}`
+          : "";
   const item: GraphItem = {
-    number: Number(row.number ?? 0),
-    title: path || neighbor.vectorId,
+    number,
+    title: isItem ? issueSlug(repo, number) : path || neighbor.vectorId,
     type,
     url,
     updated_at: String(row.updated_at ?? ""),
@@ -1125,19 +1167,8 @@ export function createRagMcpServer(env: Env): McpServer {
           const line = item.line ?? 0;
           item.title = author ? `${author} @ ${fp}:${line}` : `inline on #${item.number}`;
         } else if (item.repo && item.number) {
-          try {
-            const res = await store.fetch(
-              new Request(
-                `http://store/issue?repo=${encodeURIComponent(item.repo)}&number=${item.number}`,
-              ),
-            );
-            if (res.ok) {
-              const record = (await res.json()) as IssueRecord;
-              item.title = record.title;
-            }
-          } catch {
-            // Best-effort enrichment; continue without title
-          }
+          const title = await storedIssueTitle(store, item.repo, item.number);
+          if (title !== null) item.title = title;
         }
       }
 
@@ -1176,10 +1207,7 @@ export function createRagMcpServer(env: Env): McpServer {
               env.DB_FTS,
               fresh.flatMap((n) => n.pathNodes ?? [n.vectorId]),
             );
-            const slugOf = (vid: string): string => {
-              const p = payload.get(vid);
-              return p?.meta?.wiki_path ?? p?.ftsRow?.docPath ?? vid;
-            };
+            const slugOf = (vid: string): string => graphSourceName(payload.get(vid), vid);
             for (const n of fresh) {
               const row = enrich.get(n.vectorId);
               if (!row) continue; // dangling edge (target not indexed) — skip
@@ -1188,6 +1216,14 @@ export function createRagMcpServer(env: Env): McpServer {
                   { memory_graph_nodes: (n.pathNodes ?? []).map(id => enrich.get(id) ?? null) }),
               );
             }
+            await Promise.all(
+              graphItems
+                .filter((g) => isIssueOrPull(g.type) && g.repo && g.number > 0)
+                .map(async (g) => {
+                  const title = await storedIssueTitle(store, g.repo, g.number);
+                  if (title !== null) g.title = title;
+                }),
+            );
           }
         } catch (graphErr) {
           memoryIncomplete = true;

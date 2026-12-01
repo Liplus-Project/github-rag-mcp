@@ -170,7 +170,8 @@ export const searchInputSchema = z.object({
               "and typed edges read from the \"## Related Issues\" lines of issue / PR bodies, whose kind " +
               "is the line's relation label (similar, previously-solved, failed-approach, supersedes, " +
               "depends-on). Related wiki pages and issues / PRs are returned in a separate graph_results " +
-              "array marked with graph_hop / graph_from, each step's kind in graph_path — never mixed " +
+              "array marked with graph_hop / graph_from (the seed it was reached from: owner/repo#n for an " +
+              "issue / PR, the page slug for a wiki page), each step's kind in graph_path — never mixed " +
               "into results, and carrying no score. " +
               "Default false preserves standard hybrid ranking (no graph read, " +
               "no graph_results field).",
