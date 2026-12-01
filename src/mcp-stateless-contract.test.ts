@@ -336,6 +336,20 @@ describe("relationship axis item shape", () => {
     expect(buildGraphItem(neighbor, row, "x", true).content).toBe("body text");
   });
 
+  it("gives an issue / PR row an openable url and its owner/repo#n name", () => {
+    for (const type of ["issue", "pull_request"]) {
+      const item = buildGraphItem(
+        { vectorId: "i:abc", hop: 1, fromVectorId: "i:def" },
+        { repo: "owner/repo", type, number: 42, doc_path: "", updated_at: "2026-08-01T00:00:00Z" },
+        "owner/other#7",
+        false,
+      );
+      expect(item.url).toBe("https://github.com/owner/repo/issues/42");
+      expect(item.title).toBe("owner/repo#42");
+      expect(item.graph_from).toBe("owner/other#7");
+    }
+  });
+
   it("falls back to the vector id as title when the row carries no path", () => {
     const item = buildGraphItem(
       neighbor,

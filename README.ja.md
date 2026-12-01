@@ -228,7 +228,7 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 | キーワード | `results`（件数は `count`） | ランカー順（RRF / rerank / 時刻ソート） | `score` / `dense_score` / `sparse_score` / `rerank_score` |
 | 関係性 | `graph_results`（件数は `graph_neighbors`） | `graph_hop` 昇順 | 無し（グラフは関連度の値を持たない） |
 
-`graph_results` は `graph_expand: true` のときだけ現れ、既定の応答にはフィールド自体がありません。各要素は識別情報に加えて `graph_hop`（seed からの距離）と `graph_from`（どの seed から辿り着いたか）を持ち、スコア系フィールドは意図的に持ちません。関係グラフにエッジ重みが無いため、スコアが無いことは 0 点ではないからです。以前は関係性由来の候補が `score: 0` の行として `results` に混ざっており、ランカーが 0 と評価した候補と区別できませんでした。
+`graph_results` は `graph_expand: true` のときだけ現れ、既定の応答にはフィールド自体がありません。各要素は識別情報に加えて `graph_hop`（seed からの距離）と `graph_from`（どの seed から辿り着いたか。Issue / PR なら `owner/repo#n`、wiki ページなら slug）を持ち、スコア系フィールドは意図的に持ちません。関係グラフにエッジ重みが無いため、スコアが無いことは 0 点ではないからです。以前は関係性由来の候補が `score: 0` の行として `results` に混ざっており、ランカーが 0 と評価した候補と区別できませんでした。Issue / PR の行は GitHub の `url` と保存済みのタイトル（無ければ `owner/repo#n`）を持ちます。`record_outcome confirmed` は、検証できた経路ならどちらの由来のエッジも強化します。リポジトリをまたぐ関係も対象です。
 
 消費側の triage 指針は、**両軸に出現＝独立した二経路の一致で最優先**、キーワードのみ＝語の一致、関係性のみ＝語彙は一致しないが構造的に近い、です。
 

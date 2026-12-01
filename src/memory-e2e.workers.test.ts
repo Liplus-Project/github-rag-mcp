@@ -4,12 +4,12 @@ import { createMcpHandler } from 'agents/mcp/server';
 import { createRagMcpServer } from './mcp.js';
 import { createRemoteClient } from '../mcp-server/server/remote-client.js';
 import { upsertFtsRow, queryFts } from './fts.js';
-import { upsertEdges, queryNeighbors, deleteEdgesForVector } from './graph.js';
+import { upsertEdges, queryNeighbors, deleteEdgesForVector, indexIssueEdges } from './graph.js';
 import { backfillSourceIdentities } from './backfill-source-identities.js';
 import { buildFetchItem } from './fetch.js';
 import { identifySource } from './memory-api.js';
 import { computeBodyHash } from './pipeline/hash.js';
-import { issueCommentVectorId, prReviewVectorId, prReviewCommentVectorId } from './pipeline/vector-id.js';
+import { vectorId, issueCommentVectorId, prReviewVectorId, prReviewCommentVectorId } from './pipeline/vector-id.js';
 import { ingestIssueComment, ingestPRReview, ingestPRReviewComment } from './pipeline/embed-comment.js';
 import type { Env } from './types.js';
 beforeAll(() => applyD1Migrations(env.DB_FTS, env.TEST_MIGRATIONS));
@@ -133,6 +133,35 @@ describe('synthetic in-process MCP lifecycle with real DO/D1', () => {
     const migrated = (await a.call('search', { vector_ids: ['e2e-c-migrated'] })).payload; expect(migrated.results[0].source_id).toBe(terminal.source_id);
     expect((await b.call('memory_history', { trace_id: found.trace_id })).payload.data.sources.find((s: any) => s.source_id === terminal.source_id).path).toEqual(terminal.graph_path);
     await a.reset(); await b.reset(); await other.reset();
+  });
+  it('issue Related Issues edges: url/title/graph_from, confirmed cross-repository two-hop path, rolled_back', async () => {
+    const repo = 'synthetic/e2e-issues', other = 'synthetic/e2e-issues-other';
+    const seedIssue = async (r: string, number: number, type: 'issue' | 'pull_request', content: string) => upsertFtsRow(env.DB_FTS, { vectorId: await vectorId(r, number), repo: r, type, state: 'open', labels: '', milestone: '', assignees: '', updatedAt: timestamp, number, content });
+    await seedIssue(repo, 1, 'issue', 'issueedgeneedle'); await seedIssue(other, 2, 'pull_request', 'middle'); await seedIssue(other, 3, 'issue', 'terminal');
+    await indexIssueEdges(env.DB_FTS, repo, 1, `## Related Issues\n- depends-on: ${other}#2 — x`);
+    await indexIssueEdges(env.DB_FTS, other, 2, '## Related Issues\n- similar: #3 — y');
+    const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName('global'));
+    await stub.fetch(new Request('http://store/upsert', { method:'POST', body:JSON.stringify({ repo: other, number:2, type:'pull_request', state:'open', title:'Stored middle title', labels:[], milestone:'', assignees:[], bodyHash:'synthetic', createdAt:timestamp, updatedAt:timestamp }) }));
+    const c = await client(9114);
+    const args = { query: 'issueedgeneedle', fusion: 'sparse_only', rerank: false, graph_expand: true, graph_hops: 2 };
+    const found = (await c.call('search', args)).payload;
+    const [middle, terminal] = found.graph_results;
+    expect(middle).toMatchObject({ number: 2, type: 'pull_request', repo: other, url: `https://github.com/${other}/issues/2`, title: 'Stored middle title', graph_from: `${repo}#1`, graph_hop: 1 });
+    expect(terminal).toMatchObject({ number: 3, url: `https://github.com/${other}/issues/3`, title: `${other}#3`, graph_from: `${repo}#1`, graph_hop: 2 });
+    expect(found.graph_results.every((r: any) => r.graph_feedback_available === undefined)).toBe(true);
+    expect(found.memory_recording.excluded_graph_paths).toBe(0);
+    await c.call('record_source_use', { trace_id: found.trace_id, idempotency_key: 'issue-used', uses: uses(terminal.source_id) });
+    const confirmed = (await c.call('record_outcome', { trace_id: found.trace_id, idempotency_key: 'issue-confirm', outcome: 'confirmed', source_ids: [terminal.source_id], reason: 'Synthetic relation verified' })).payload.data;
+    expect(confirmed.changes.map((x: any) => [x.edge, x.delta])).toEqual([
+      [{ repo, src: `${repo}#1`, dst: `${other}#2`, kind: 'depends-on' }, 0.25],
+      [{ repo: other, src: `${other}#2`, dst: `${other}#3`, kind: 'similar' }, 0.25],
+    ]);
+    const strengths = async () => { const r = (await c.call('search', { ...args, use_memory: true })).payload; expect(r.results.map((x: any) => [x.source_id, x.score, x.sparse_rank])).toEqual(found.results.map((x: any) => [x.source_id, x.score, x.sparse_rank])); return r.graph_results.map((x: any) => x.learned_strength); };
+    const learned = await strengths(); expect(learned[0]).toBeCloseTo(0.25, 2); expect(learned[1]).toBeCloseTo(0.5, 2);
+    const reversal = (await c.call('record_outcome', { trace_id: found.trace_id, idempotency_key: 'issue-reverse', outcome: 'rolled_back', confirmation_id: confirmed.receipt_id, reason: 'Synthetic rollback' })).payload.data;
+    expect(reversal.changes).toHaveLength(2);
+    const reversed = await strengths(); expect(reversed[0]).toBeCloseTo(0, 5); expect(reversed[1]).toBeCloseTo(0, 5);
+    await c.reset();
   });
   it('memory failure emits no fabricated trace and input errors do not save a successful trace', async () => {
     const c = await client(9103, true);

@@ -4,6 +4,7 @@ import { getMcpAuthContext } from 'agents/mcp/server';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Env } from './types.js';
 import type { McpProps } from './oauth.js';
+import { RELATED_ISSUE_RELATIONS, issueSlug } from './graph.js';
 export async function memoryCall(env: Env, action: string, args: unknown): Promise<any> {
   const id = (getMcpAuthContext()?.props as McpProps | undefined)?.githubUserId;
   if (!Number.isSafeInteger(id) || Number(id) <= 0) throw new Error('Authenticated principal required');
@@ -39,6 +40,25 @@ export async function identifySource(row: Record<string, any>, axis: string): Pr
   const provenance = { ...canonical, ...(live ? { index_updated_at: row.updated_at } : {}) };
   return { source_id: 's:' + await digest(JSON.stringify(canonical)), provenance, axes: [axis], path: row.graph_path ?? [] };
 }
+/**
+ * Whether one saved edge is the edge between two indexed nodes it was traversed across.
+ *
+ * Traversal is undirected, so either node may be the edge's src. The endpoint scheme
+ * follows the edge kind: a wiki mention joins two pages of `edge.repo`; a Related Issues
+ * relation joins two issues / PRs named `owner/repo#n`, whose src is in `edge.repo` and
+ * whose dst may be in another repository.
+ */
+function edgeJoinsNodes(edge: SavedEdge, a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (edge.kind === 'mention') {
+    const page = (n: any, slug: string) => n.type === 'wiki_doc' && n.repo === edge.repo && n.doc_path === slug;
+    return (page(a, edge.src) && page(b, edge.dst)) || (page(a, edge.dst) && page(b, edge.src));
+  }
+  if (!(RELATED_ISSUE_RELATIONS as readonly string[]).includes(edge.kind)) return false;
+  const item = (n: any, slug: string) => (n.type === 'issue' || n.type === 'pull_request') && issueSlug(n.repo, Number(n.number)) === slug;
+  const joins = (src: any, dst: any) => src.repo === edge.repo && item(src, edge.src) && item(dst, edge.dst);
+  return joins(a, b) || joins(b, a);
+}
 /** Commit a successful result before emitting its trace. No body, title, handle, or auth props is stored. */
 export async function rememberResult(env: Env, payload: any, request: unknown) {
   const incomplete = payload.memory_incomplete; delete payload.memory_incomplete;
@@ -68,14 +88,12 @@ export async function rememberResult(env: Env, payload: any, request: unknown) {
       const nodes = graphNodes.get(row) ?? [];
       let safe = nodes.length === source.path.length + 1 && source.path.length <= 2;
       for (const node of nodes) {
-        if (!node || node.type !== 'wiki_doc') { safe = false; continue; }
+        if (!node) { safe = false; continue; }
         try { await identifySource({ ...node, wiki_path: node.doc_path }, 'graph'); }
         catch (err) { if (!(err instanceof SourceIdentityError)) throw err; safe = false; }
       }
       for (const [i, edge] of source.path.entries()) {
-        const a = nodes[i], b = nodes[i + 1];
-        if (!a || !b || a.repo !== edge.repo || b.repo !== edge.repo || edge.kind !== 'mention' ||
-          !((a.doc_path === edge.src && b.doc_path === edge.dst) || (a.doc_path === edge.dst && b.doc_path === edge.src))) safe = false;
+        if (!edgeJoinsNodes(edge, nodes[i], nodes[i + 1])) safe = false;
       }
       if (!safe) {
         source.path = [];
