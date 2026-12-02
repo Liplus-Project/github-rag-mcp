@@ -365,13 +365,9 @@
                           }
                         },
                         "non_applied_reason": {
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
+                          "type": [
+                            "string",
+                            "null"
                           ]
                         },
                         "active_credits": {
@@ -558,13 +554,9 @@
                     }
                   },
                   "non_applied_reason": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
+                    "type": [
+                      "string",
+                      "null"
                     ]
                   },
                   "active_credits": {
@@ -994,13 +986,9 @@
                           }
                         },
                         "non_applied_reason": {
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
+                          "type": [
+                            "string",
+                            "null"
                           ]
                         },
                         "active_credits": {
@@ -1187,13 +1175,9 @@
                     }
                   },
                   "non_applied_reason": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
+                    "type": [
+                      "string",
+                      "null"
                     ]
                   },
                   "active_credits": {
@@ -1624,13 +1608,9 @@
                           }
                         },
                         "non_applied_reason": {
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
+                          "type": [
+                            "string",
+                            "null"
                           ]
                         },
                         "active_credits": {
@@ -1817,13 +1797,9 @@
                     }
                   },
                   "non_applied_reason": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
+                    "type": [
+                      "string",
+                      "null"
                     ]
                   },
                   "active_credits": {
