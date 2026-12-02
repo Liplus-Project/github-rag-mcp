@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config";
-import { cloudflarePool, cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { cloudflarePool, cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 
 // Workers-realistic pool: runs *.workers.test.ts inside workerd with a real local
 // D1 (miniflare-backed SQLite) and the IssueStore Durable Object (SQLite-backed).
