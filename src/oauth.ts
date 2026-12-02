@@ -8,10 +8,13 @@
  * - Authorization code flow with PKCE (S256), behind a consent page (./consent.ts)
  * - Token issuance and refresh (/oauth/token)
  * - GitHub App OAuth as upstream identity provider
+ * - Sign-in limited to members of one organization, at login and at refresh
+ *   (issue #320, ./org-membership.ts)
  *
  * Pattern ported from github-webhook-mcp/worker/src/oauth.ts
  */
 import {
+  GrantType,
   OAuthProvider,
   type AuthRequest,
   type ClientInfo,
@@ -38,6 +41,14 @@ import {
   signToken,
   verifyToken,
 } from "./consent.js";
+import {
+  NOT_MEMBER_DESCRIPTION,
+  OrgAccessRefused,
+  UNCONFIRMED_DESCRIPTION,
+  checkOrgMembership,
+  type OrgMembership,
+  type OrgMembershipEnv,
+} from "./org-membership.js";
 
 /** GitHub OAuth endpoints */
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
@@ -65,7 +76,7 @@ export interface GitHubUserProps {
  * Extended environment with OAuth-specific bindings.
  * OAUTH_KV is the KV namespace used by the provider for token/client/grant storage.
  */
-export interface OAuthEnv {
+export interface OAuthEnv extends OrgMembershipEnv {
   OAUTH_KV: KVNamespace;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
@@ -325,6 +336,10 @@ export async function handleGitHubCallback(
 
   const user = (await userRes.json()) as { id: number; login: string };
 
+  // Before any grant exists. The GitHub token just obtained is not kept.
+  const membership = await checkOrgMembership(env, user);
+  if (membership !== "member") return refuseSignIn(oauthRequest, membership);
+
   // Complete the original OAuth authorization with our provider
   const props: GitHubUserProps = {
     githubUserId: user.id,
@@ -358,6 +373,29 @@ export async function handleGitHubCallback(
 }
 
 /**
+ * RFC 6749 section 4.1.2.1: the client learns of the refusal, and no code is issued.
+ * The redirect URI was validated at authorize and carried here signed.
+ */
+function refuseSignIn(
+  oauthRequest: AuthRequest,
+  membership: Exclude<OrgMembership, "member">,
+): Response {
+  const refused = new URL(oauthRequest.redirectUri);
+  if (membership === "not_member") {
+    refused.searchParams.set("error", "access_denied");
+    refused.searchParams.set("error_description", NOT_MEMBER_DESCRIPTION);
+  } else {
+    refused.searchParams.set("error", "temporarily_unavailable");
+    refused.searchParams.set("error_description", UNCONFIRMED_DESCRIPTION);
+  }
+  if (oauthRequest.state) refused.searchParams.set("state", oauthRequest.state);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: refused.toString(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+  });
+}
+
+/**
  * Worker handler shape returned by createOAuthProvider. Hides the library's
  * `OAuthEnv & Record<string, unknown>` index-signature requirement so
  * downstream wiring can stay in terms of the caller's own Env type.
@@ -386,7 +424,9 @@ export function createOAuthProvider<TEnv extends OAuthEnv>(
   type LibEnv = OAuthEnv & Record<string, unknown>;
   const libHandler = defaultHandler as unknown as ExportedHandler<LibEnv>;
 
-  const provider = new OAuthProvider<LibEnv>({
+  // Built per request: the token exchange callback receives no env, and the
+  // membership check needs it. The library keeps no state on the instance.
+  const providerFor = (env: TEnv) => new OAuthProvider<LibEnv>({
     // API routes protected by OAuth access tokens
     apiRoute: ["/mcp"],
 
@@ -413,18 +453,27 @@ export function createOAuthProvider<TEnv extends OAuthEnv>(
     // PKCE: S256 only (OAuth 2.1 requirement for public clients)
     allowPlainPKCE: false,
 
-    // Token exchange callback to propagate GitHub token refresh
+    // Every refresh asks again whether the user is an organization member (issue
+    // #320), so a grant issued earlier stops at its next refresh. A refusal throws
+    // before the grant is touched; the wrapper below answers it.
     tokenExchangeCallback: async ({ grantType, props }) => {
-      if (grantType === ("refresh_token" as never)) {
-        // On refresh, we could re-validate GitHub tokens here in the future
-        return { newProps: props };
-      }
+      if (grantType !== GrantType.REFRESH_TOKEN) return;
+      const { githubUserId, githubLogin } = props as GitHubUserProps;
+      const membership = await checkOrgMembership(env, { id: githubUserId, login: githubLogin });
+      if (membership !== "member") throw new OrgAccessRefused(membership);
     },
   });
 
   return {
     fetch: async (request, env, ctx) => {
-      const forward = () => provider.fetch(request, env as unknown as LibEnv, ctx);
+      const forward = async () => {
+        try {
+          return await providerFor(env).fetch(request, env as unknown as LibEnv, ctx);
+        } catch (error) {
+          if (error instanceof OrgAccessRefused) return error.tokenResponse();
+          throw error;
+        }
+      };
       if (request.method !== "POST" || new URL(request.url).pathname !== "/oauth/token") {
         return forward();
       }

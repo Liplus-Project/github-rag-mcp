@@ -18,6 +18,8 @@ const VERIFIER = "synthetic-verifier-synthetic-verifier-synthetic-verifier";
 let documentResponses: Map<string, () => Response>;
 let outbound: string[];
 let nextGitHubUser: number;
+/** GitHub's answer to the organization membership check (issue #320). */
+let membershipAnswer: () => Response;
 let callerIp: string;
 let browserCookie: string | null;
 
@@ -39,6 +41,7 @@ beforeEach(() => {
   outbound = [];
   browserCookie = null;
   nextGitHubUser = Math.floor(Math.random() * 1e9) + 1;
+  membershipAnswer = () => Response.json({ state: "active", user: { id: nextGitHubUser } });
   // The limiter lives as long as the isolate: each test gets its own count.
   callerIp = `2001:db8::${crypto.randomUUID().slice(0, 4)}:${crypto.randomUUID().slice(0, 4)}`;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
@@ -50,6 +53,9 @@ beforeEach(() => {
     }
     if (url === "https://api.github.com/user") {
       return Response.json({ id: nextGitHubUser, login: "synthetic-user" });
+    }
+    if (url === "https://api.github.com/orgs/Liplus-Project/memberships/synthetic-user") {
+      return membershipAnswer();
     }
     const document = documentResponses.get(url);
     return document ? document() : new Response("not found", { status: 404 });
@@ -600,5 +606,81 @@ describe("registered clients (DCR) are unchanged", () => {
     const response = await refresh("no-such-client", "a:b:c");
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: "invalid_client", error_description: "Client not found" });
+  });
+});
+
+describe("organization membership (issue #320)", () => {
+  const redirectUri = "http://127.0.0.1:53412/callback";
+  const MEMBERSHIP_URL = "https://api.github.com/orgs/Liplus-Project/memberships/synthetic-user";
+
+  async function callbackAfterApproval(): Promise<Response> {
+    const github = await approveToGitHub(BRIDGE_CLIENT_ID, redirectUri);
+    return callback(github.searchParams.get("state")!);
+  }
+
+  it("asks the default organization with the Worker's read token at sign-in", async () => {
+    const calls: string[] = [];
+    const answer = membershipAnswer;
+    membershipAnswer = () => {
+      calls.push(MEMBERSHIP_URL);
+      return answer();
+    };
+    const tokens = await exchange(BRIDGE_CLIENT_ID, redirectUri, await completeAuthorization(BRIDGE_CLIENT_ID, redirectUri));
+    expect(tokens.access_token).toBeTruthy();
+    expect(calls).toEqual([MEMBERSHIP_URL]);
+  });
+
+  it("refuses a non-member's sign-in with access_denied and no code", async () => {
+    membershipAnswer = () => new Response("Not Found", { status: 404 });
+    const response = await callbackAfterApproval();
+    expect(response.status).toBe(302);
+    const landed = new URL(response.headers.get("Location")!);
+    expect(landed.origin + landed.pathname).toBe("http://127.0.0.1:53412/callback");
+    expect(landed.searchParams.get("error")).toBe("access_denied");
+    expect(landed.searchParams.get("state")).toBe("synthetic-state");
+    expect(landed.searchParams.has("code")).toBe(false);
+  });
+
+  it("refuses a pending invitation as it refuses a non-member", async () => {
+    membershipAnswer = () => Response.json({ state: "pending", user: { id: nextGitHubUser } });
+    const landed = new URL((await callbackAfterApproval()).headers.get("Location")!);
+    expect(landed.searchParams.get("error")).toBe("access_denied");
+    expect(landed.searchParams.has("code")).toBe(false);
+  });
+
+  it("refuses sign-in when membership cannot be confirmed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    membershipAnswer = () => new Response("Resource not accessible by integration", { status: 403 });
+    const landed = new URL((await callbackAfterApproval()).headers.get("Location")!);
+    expect(landed.searchParams.get("error")).toBe("temporarily_unavailable");
+    expect(landed.searchParams.has("code")).toBe(false);
+  });
+
+  it("stops an already issued grant at its next refresh, and leaves the grant untouched", async () => {
+    const tokens = await exchange(BRIDGE_CLIENT_ID, redirectUri, await completeAuthorization(BRIDGE_CLIENT_ID, redirectUri));
+    membershipAnswer = () => new Response("Not Found", { status: 404 });
+    const refused = await refresh(BRIDGE_CLIENT_ID, tokens.refresh_token);
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe("invalid_grant");
+
+    // The refusal rotated nothing: membership restored, the same refresh token works.
+    membershipAnswer = () => Response.json({ state: "active", user: { id: nextGitHubUser } });
+    expect((await refresh(BRIDGE_CLIENT_ID, tokens.refresh_token)).status).toBe(200);
+  });
+
+  it("refuses a refresh when membership cannot be confirmed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const tokens = await exchange(BRIDGE_CLIENT_ID, redirectUri, await completeAuthorization(BRIDGE_CLIENT_ID, redirectUri));
+    membershipAnswer = () => new Response("upstream", { status: 502 });
+    const refused = await refresh(BRIDGE_CLIENT_ID, tokens.refresh_token);
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: string }).error).toBe("server_error");
+  });
+
+  it("applies the same check to a registered client's refresh", async () => {
+    const clientId = await registerClient([redirectUri]);
+    const tokens = await exchange(clientId, redirectUri, await completeAuthorization(clientId, redirectUri));
+    membershipAnswer = () => new Response("Not Found", { status: 404 });
+    expect((await refresh(clientId, tokens.refresh_token)).status).toBe(400);
   });
 });

@@ -126,7 +126,9 @@ The `type` filter accepts: `issue`, `pull_request`, `release`, `doc`, `wiki_doc`
    goes (`127.0.0.1:<port>`, with a warning that this is a program on your computer).
    Approve only if you just started this from the proxy. After you approve there, and on
    GitHub if it asks, the Worker redirects to `http://127.0.0.1:<port>/callback` with an
-   authorization code. Cancel ends the flow as an authorization failure.
+   authorization code. Cancel ends the flow as an authorization failure, and so does
+   signing in with a GitHub account that is not an active member of the organization the
+   Worker admits (the Worker also re-checks membership at every refresh).
 5. The proxy exchanges the code for tokens (PKCE S256) and saves them before the
    browser shows success. Exchange or storage failures show an authorization failure.
 6. Subsequent calls read shared token storage, including another process's updates,

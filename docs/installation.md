@@ -118,6 +118,10 @@ Recommended repository permissions:
 - Contents: read
 - Metadata: read
 
+Organization permission, for the sign-in check below:
+
+- Members: read
+
 Subscribe to these events:
 
 - Issues
@@ -172,6 +176,14 @@ A personal token stops working when its owner loses access. To read GitHub as th
 From registration on, GitHub reads use the installation token only. If it cannot be obtained, the reads fail and the reason is logged; they do not fall back to `GITHUB_TOKEN`. To return to `GITHUB_TOKEN`, run `npx wrangler secret delete GITHUB_APP_PRIVATE_KEY`.
 
 If a public repository outside the installation's selection turns out to be unreadable (404 or 403 in the log), add it to the installation's repositories.
+
+### Who may sign in
+
+Only active members of one GitHub organization can sign in, checked at sign-in and at every token refresh. The organization is `LOGIN_ORG` under `[vars]` in `wrangler.toml`; unset, it is `Liplus-Project`. Set it for your own deployment.
+
+The check uses the Worker's GitHub read token above. With `GITHUB_APP_PRIVATE_KEY` registered, the organization-owned App needs the organization permission **Members: read**: in the App settings, under **Permissions**, set **Organization permissions > Members** to **Read-only**, then approve the updated permission on the organization's installation. Without the key, `GITHUB_TOKEN` must belong to an organization member and be able to read organization membership (`read:org` for a classic token, Members: read for a fine-grained one).
+
+Until that permission is in place, every sign-in and refresh is refused: the check fails closed.
 
 ## 6. Configure variables
 
@@ -538,6 +550,10 @@ The plain-text variable is missing.
 ### GitHub API 401 or 403
 
 The token in use is expired, or lacks a permission or a repository. With `GITHUB_APP_PRIVATE_KEY` registered, check the App installation; otherwise check `GITHUB_TOKEN`.
+
+### Sign-in or refresh refused for organization membership
+
+The client receives `access_denied` (sign-in) or `invalid_grant` (refresh) for a user who is not an active member of `LOGIN_ORG`; a pending invitation counts as not a member. `temporarily_unavailable` (sign-in) or `503 server_error` (refresh) means membership could not be confirmed, and `npx wrangler tail` shows the cause: `Organization membership check answered 403` usually means the App lacks Members: read, or its installation has not approved it.
 
 ### OAuth callback fails
 
