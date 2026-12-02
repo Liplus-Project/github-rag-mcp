@@ -588,6 +588,7 @@ Requirements:
 - cached Dynamic Client Registration は、登録済み redirect URI 集合が今回の
   OAuth flow で要求する localhost callback URI を全て含む場合だけ再利用し、
   含まない場合は authorization 前に client registration を置き換える
+- サインイン時と refresh のたびに、1 つの組織の active なメンバーだけを通す
 
 ### Worker の GitHub 読み取り（issue #309）
 
@@ -743,6 +744,20 @@ authorize は受け付けた要求に引き続き `302` を返すので、ブリ
 手順 1）はこれまでどおり受理を読み取り、公開済みのブリッジも文書を選び続ける。事前確認は redirect を
 追わず、cookie は受け取って捨てる。同意画面のキャンセルは `error=access_denied` としてブリッジに届き、
 ブリッジは認可の失敗として報告する。
+
+### 組織メンバーに限ったサインイン（issue #320）
+
+サインインできるのは、1 つの GitHub 組織の active なメンバーだけ。判定はメンバーかどうかで行い、
+アカウント名の一覧は持たない。
+
+| 項目 | 要求 |
+|---|---|
+| 組織 | `[vars]` の `LOGIN_ORG`。未設定または空なら `Liplus-Project` |
+| 問い合わせ | `GET /orgs/{org}/memberships/{login}`。利用者の token ではなく、上の表の Worker の GitHub 読み取り token で問う。`state: "active"` で、かつサインインした利用者の数値 ID と一致するときだけ通す。インストールトークンなら App に組織権限 Members: read が要る。`GITHUB_TOKEN` なら、その持ち主が組織メンバーで、token が組織メンバーシップを読めること |
+| サインイン | `/oauth/callback` で GitHub の利用者を読んだ後、grant を作る前に問う。拒否は code を付けずに client の redirect URI へ戻す。非メンバーと招待中は `error=access_denied`、確認できないときは `error=temporarily_unavailable`、どちらも client の `state` を付ける。取得した GitHub token は保存しない |
+| refresh | `refresh_token` grant のたびに、grant を変更する前に問う。非メンバーは `400 invalid_grant`、確認できないときは `503 server_error`。どちらも refresh token を回転させないので、メンバーに戻れば同じ token で refresh できる。この変更より前に発行した grant も次の refresh から判定する。その access token は 1 時間の寿命内に切れる |
+| fail closed | `404`、`state: "pending"`、別の利用者 ID、GitHub が受け付けない login は非メンバーとして拒否する。それ以外の status、通信エラー、読めない本文、読み取り credential なし、インストールトークン取得不可、組織名として不正な `LOGIN_ORG` は確認できないとして拒否し、原因をログに出す |
+| 対象外 | 発行済みの access token での MCP 呼び出しは、次の refresh まで再判定しない。login を変更した利用者は、もう一度サインインするまで拒否される |
 
 ## Storage Rules
 

@@ -118,6 +118,10 @@ OAuth と repository access 用の GitHub App を作成する。
 - Contents: read
 - Metadata: read
 
+下のサインイン判定に使う organization permission:
+
+- Members: read
+
 購読 event:
 
 - Issues
@@ -172,6 +176,14 @@ echo "<webhook-secret>" | wrangler secret put GITHUB_WEBHOOK_SECRET
 登録した時点から、GitHub の読み取りはインストールトークンだけを使う。取得できないときは読み取りが失敗して理由がログに出る。`GITHUB_TOKEN` には切り替わらない。`GITHUB_TOKEN` に戻すには `npx wrangler secret delete GITHUB_APP_PRIVATE_KEY` を実行する。
 
 install で選ばれていない公開リポジトリが読めない場合（ログに 404 か 403）は、install の対象リポジトリに追加する。
+
+### サインインできる利用者
+
+サインインできるのは、1 つの GitHub 組織の active なメンバーだけで、サインイン時と token の refresh のたびに確認する。組織は `wrangler.toml` の `[vars]` の `LOGIN_ORG` で、未設定なら `Liplus-Project`。自分の deployment では設定する。
+
+確認には上の Worker の GitHub 読み取り token を使う。`GITHUB_APP_PRIVATE_KEY` が登録済みなら、組織所有の App に組織権限 **Members: read** が要る。App の設定画面の **Permissions** で **Organization permissions > Members** を **Read-only** にし、組織の install 側で更新された権限を承認する。鍵が未登録なら、`GITHUB_TOKEN` は組織メンバーのもので、組織メンバーシップを読めること（classic token は `read:org`、fine-grained token は Members: read）。
+
+権限が整うまでは、すべてのサインインと refresh が拒否される。判定は fail closed である。
 
 ## 6. Variable を設定
 
@@ -539,6 +551,10 @@ plain-text variable が未設定である。
 ### GitHub API 401 / 403
 
 使用中の token が失効しているか、権限または対象リポジトリが足りない。`GITHUB_APP_PRIVATE_KEY` が登録済みなら App の install を、未登録なら `GITHUB_TOKEN` を確認する。
+
+### 組織メンバーシップでサインインや refresh が拒否される
+
+`LOGIN_ORG` の active なメンバーでない利用者には、client に `access_denied`（サインイン）か `invalid_grant`（refresh）が返る。招待中もメンバーではない扱い。`temporarily_unavailable`（サインイン）か `503 server_error`（refresh）はメンバーシップを確認できなかったことを示し、原因は `npx wrangler tail` に出る。`Organization membership check answered 403` なら、多くは App に Members: read がないか、install 側で未承認である。
 
 ### OAuth callback fails
 

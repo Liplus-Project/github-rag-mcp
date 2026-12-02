@@ -37,6 +37,8 @@ export default defineConfig(async () => {
         TEST_MIGRATIONS: migrations,
         GITHUB_CLIENT_ID: "test-github-client",
         GITHUB_CLIENT_SECRET: "test-github-secret",
+        // The Worker's GitHub read token: the sign-in membership check (issue #320) uses it.
+        GITHUB_TOKEN: "test-github-read-token",
       },
     },
   };

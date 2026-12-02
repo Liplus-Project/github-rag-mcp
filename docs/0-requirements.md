@@ -593,6 +593,7 @@ Requirements:
 - reuse a cached Dynamic Client Registration only when its registered redirect
   URI set covers every localhost callback URI requested for the current OAuth
   flow; otherwise register a replacement client before authorization
+- admit only active members of one organization, at sign-in and at every refresh
 
 ### Worker GitHub reads (issue #309)
 
@@ -767,6 +768,20 @@ the client selection above) reads acceptance as before, and bridges already rele
 selecting the document. The probe does not follow the redirect; it receives the cookie and
 discards it. Cancel on the consent page reaches the bridge as `error=access_denied`, which
 it reports as a failed authorization.
+
+### Sign-in limited to organization members (issue #320)
+
+Only active members of one GitHub organization can sign in. Membership decides; no
+list of account names is kept.
+
+| Item | Requirement |
+|---|---|
+| Organization | `LOGIN_ORG` in `[vars]`. Unset or blank: `Liplus-Project` |
+| Question | `GET /orgs/{org}/memberships/{login}`, asked with the Worker's GitHub read token of the table above, not the user's. Admitted only on `state: "active"` with the signed-in numeric user id. With the installation token, the App needs the organization permission Members: read; with `GITHUB_TOKEN`, the token's owner must be an organization member and the token must read organization membership |
+| Sign-in | Asked at `/oauth/callback` after the GitHub user is read, before any grant is created. A refusal redirects to the client's redirect URI with no code: `error=access_denied` for a non-member or a pending invitation, `error=temporarily_unavailable` when membership cannot be confirmed, with the client's `state`. The GitHub token just obtained is not kept |
+| Refresh | Asked on every `refresh_token` grant, before the grant is touched. A non-member gets `400 invalid_grant`; an unconfirmed answer gets `503 server_error`. Neither rotates the refresh token, so a restored membership refreshes again with the same one. Grants issued before this change are checked from their next refresh; their access tokens run out within the one-hour access token lifetime |
+| Fail closed | `404`, `state: "pending"`, another user id, and a login GitHub would not accept refuse as a non-member. Any other status, a network error, an unreadable body, no read credential, an unavailable installation token, or a `LOGIN_ORG` that is not an organization name refuses as unconfirmed, and the cause is logged |
+| Out of scope | MCP calls on an access token already issued are not checked again until its refresh. A renamed login refuses until the user signs in again |
 
 ## Storage Rules
 
