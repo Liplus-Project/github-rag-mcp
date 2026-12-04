@@ -9,7 +9,7 @@ GitHub Release を発行したとき、npm に公開するブリッジと Releas
 - **R-1 版の出どころ** — 公開するブリッジの版は GitHub Release の tag（`v` に正規の SemVer を続けた形）から作る。リポジトリに commit された版は仮置きとする。
 - **R-2 同期する場所** — CD の 2 つの packaging job（MCP Bundle と npm 公開）は、pack・publish の前に同じコマンド（`node ../scripts/sync-release-version.mjs "$TAG_NAME"`）を `mcp-server/` で実行し、次の field だけを tag の版にそろえる: `package.json` の `version`、`package-lock.json` の `version` と `packages[""].version`、`manifest.json` の `version`、`server.json` の `version` と npm の package entry の `version`。依存の版、schema の識別子、Node の条件、npm 以外の registry entry は変えない。
 - **R-3 書く前の拒否と書いた後の確認** — 不正な tag、読めない・不正な JSON、version field の欠落は、どのファイルも書く前に拒否する。書いた後に読み直し、すべてが tag の版と一致することを確かめる。どの失敗でも pack・publish の前に job を止める。`--check` は書かずに一致だけを確かめる。
-- **R-4 npm の公開認証** — npm への公開は Trusted Publishing（OIDC）で行い、`contents: read` と `id-token: write` は npm 公開の job だけに与える。公開に `NODE_AUTH_TOKEN` / `NPM_TOKEN` を渡さない。prerelease は `next`、それ以外は `latest` の dist-tag で公開する。
+- **R-4 npm の公開認証** — npm への公開は Trusted Publishing（OIDC）で行い、`contents: read` と `id-token: write` は npm 公開の job だけに与える。公開に `NODE_AUTH_TOKEN` / `NPM_TOKEN` を渡さない。tag 名に `-` を含む版（SemVer の pre-release）は `next`、それ以外は `latest` の dist-tag で公開する。
 
 ## 適用範囲
 
