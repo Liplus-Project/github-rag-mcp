@@ -1,0 +1,55 @@
+# Relationship graph (`graph_expand`)
+
+## Purpose
+
+Pull back structurally close judgments even when no terms match — mentions between Wiki decision records, and relations written under an issue / PR's `## Related Issues` — on an axis separate from keyword search.
+
+## Requirements
+
+- **R-1 Mention edges** — When a Wiki page is indexed, a known Wiki slug of the same repository appearing in its body creates a `mention` edge from the page to that slug's page. The edge is recorded even if the target is not yet indexed. Extraction is plain string matching.
+- **R-2 Relation edges** — When an issue / PR body is embedded, the edges leaving that item are replaced by what the body declares.
+  - The range is from the `## Related Issues` heading to the next heading; code fences inside are not read.
+  - Each line of the form `- <relation>: <owner/repo>#<n> — ...` or `- <relation>: #<n> — ...` is one edge. The relations are exactly `similar`, `previously-solved`, `failed-approach`, `supersedes` and `depends-on`; other words, and lines where the target does not come first after the colon, create no edge.
+  - A bare `#<n>` means the source's own repository, and a repository name differing only in letter case is folded onto the source spelling. Self-references are dropped. When the same target is written on two lines, the first line wins.
+  - A metadata-only change leaves edges alone. Deleting the item removes both the edges leaving it and those pointing at it. An edge write failure is logged and does not fail the ingestion.
+- **R-3 Traversal** — From the results, edges are walked regardless of direction up to `graph_hops` (1 or 2, default 1).
+- **R-4 Off by default** — `graph_expand` defaults to `false`; then the graph is not read and the response has no `graph_results`.
+- **R-5 Axis separation** — With `true`, candidates reached through relations are not mixed into `results` but returned in a separate `graph_results` array, ordered by `graph_hop` ascending. Each entry carries identity fields, `graph_hop`, `graph_from` (the seed: `owner/repo#n` for an issue / PR, the page slug for a Wiki page) and `graph_path` (the kind of each step), and no score fields. `count` counts the keyword axis and `graph_neighbors` the relationship axis. The tool description explains how to read candidates on both axes, keyword only, and relationship only.
+- **R-6 Issue / PR entries** — An issue / PR entry in `graph_results` carries `url` = `https://github.com/<owner/repo>/issues/<n>` and `title` = the title saved in the structured store (`owner/repo#n` when absent or unreadable). A title lookup failure does not fail the search.
+- **R-7 Rebuilding Wiki edges** — `POST /admin/backfill-edges?repo=owner/repo` rebuilds mention edges in bulk from the indexed Wiki bodies, without re-reading GitHub. Relation edges are not covered; they arrive when a body next changes.
+
+## Scope
+
+- `search` in search mode with `graph_expand: true`.
+- Wiki decision records remain read-only; new judgments live in issue comments and `## Related Issues`.
+- Repository docs (`doc`) are never edge endpoints.
+
+## Pass conditions
+
+- **R-1** — None.
+- **R-2** — All five relation labels are read with same-repository and cross-repository targets. Lines outside the section, after the next heading, inside code fences, with unknown words, non-list lines and self-references produce no edges. Editing the body replaces the edges; removing the section removes them. After deletion no edge remains in either direction. Wiki mention edges are untouched by relation-edge rewrites.
+  - On failure: when an edge write fails, the item's ingestion still succeeds.
+- **R-3** — Relations can be walked with their kinds at 1 and 2 hops.
+- **R-4** — A `graph_expand: false` response has no `graph_results`, and `results` is unchanged.
+- **R-5** — Relationship-axis entries carry no score and carry their seed and hop distance. The keyword / relationship split and the triage rule appear in the contract and description.
+- **R-6** — Issue / PR entries carry an openable URL and `owner/repo#n`; Wiki entries carry URL, path and title. An entry without a path takes the vector ID as its title.
+- **R-7** — None.
+
+## Verification
+
+CI runs the root `npm test` (`.github/workflows/ci.yml`).
+
+- **R-1** — None.
+- **R-2** — `src/graph.test.ts`, every test. `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind", "replaces the edges on a body edit and clears them when the section is gone", "deleteEdgesForVector removes both the item's own edges and the edges pointing at it", "leaves wiki mention edges alone: the two writers never share a source vector ID". `src/poller.test.ts` "rebuilds edges for embedded items only, from the fetched body", "does not let a failed edge write fail the item". Webhook side: [Webhook ingestion](webhook-ingestion.md) R-9.
+- **R-3** — `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind". Two hops: `src/memory-e2e.workers.test.ts` "issue Related Issues edges: url/title/graph_from, confirmed cross-repository two-hop path, rolled_back".
+- **R-4** — None.
+- **R-5** — `src/mcp-stateless-contract.test.ts` "publishes the keyword / relationship axis split with its triage rule", "carries no ranker score of any kind", "keeps origin and hop distance as the axis's own ordering context".
+- **R-6** — `src/mcp-stateless-contract.test.ts` "gives an issue / PR row an openable url and its owner/repo#n name", "resolves the wiki surface: url, path field, title", "falls back to the vector id as title when the row carries no path", "inlines content only when the caller asked for it".
+- **R-7** — None.
+
+## Implementation
+
+- [src/graph.ts](../../src/graph.ts) — edge extraction, writes, deletion and traversal
+- [src/mcp.ts](../../src/mcp.ts) — assembling `graph_results`
+- [src/index.ts](../../src/index.ts) — `/admin/backfill-edges`
+- [migrations/0002_graph_edges.sql](../../migrations/0002_graph_edges.sql) — edge table

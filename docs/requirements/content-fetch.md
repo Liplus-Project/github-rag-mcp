@@ -1,0 +1,47 @@
+# Content fetch (`vector_ids` and `include_content`)
+
+## Purpose
+
+Let the caller read the body of a row found by search with the same tool, without switching to `gh` or grep, and tell from the response shape whether the body is the index's copy or GitHub's latest.
+
+## Requirements
+
+- **R-1 Stored-content fetch** — Given `vector_ids`, return the body the index holds for those rows, for every indexed type (issue, PR, comment, review, inline review comment, release, diff, doc, Wiki page). Bodies are read from D1; no GitHub API call is made.
+- **R-2 Precedence and filters** — With `vector_ids`, `query`, ordering and every filter are ignored. At most 50 IDs per call.
+- **R-3 Provenance** — The response carries `content_source: "index"` and `content_max_chars` (the 8000-character ingest ceiling); each row carries `content_chars` and `content_truncated`, which is `true` when the length has reached the ceiling.
+- **R-4 Row identity** — Each row carries the `vector_id` it was asked for and its per-type identity (release tag, doc path, Wiki slug, diff commit SHA and file path, an inline review comment's diff position, a comment's parent number).
+- **R-5 Partial success** — Unknown or stale IDs are listed in `not_found` and the remaining rows are returned. A repeated ID returns one row, and blank IDs are ignored. No error even when none resolve.
+- **R-6 Handing out `vector_id`** — Search-mode results, and each `same_entity.others` entry, carry `vector_id`. Scan rows do not. A `vector_id` is a handle for reaching a row from a result, not a durable identifier.
+- **R-7 Inlining the latest body** — With `include_content: true`, the bodies of the top doc results are read from the GitHub contents API and those of Wiki results from `raw.githubusercontent.com/wiki`, and inlined, at most 5 of each type. Rows other than docs and Wiki pages are unaffected.
+
+## Scope
+
+- `search` fetch mode (R-1–R-5) and search mode (R-6, R-7).
+- The stored body is the embedding input, cut at 8000 characters. When the latest full body is needed, use `include_content` or read GitHub.
+
+## Pass conditions
+
+- **R-1** — Bodies for rows of all nine types come back in one call.
+- **R-2** — With `vector_ids`, `query` and filters do not change the result.
+- **R-3** — A body under the ceiling has `content_truncated: false`; a body at the ceiling `true`. Length counts characters, not bytes. A row with no body column returns an empty body.
+- **R-4** — Releases get their tag, docs their path, Wiki pages their slug, diffs their commit locator, inline review comments their diff locator, comments their parent number. Issue rows get no type-specific fields.
+- **R-5** — Unknown IDs go to `not_found` while the other rows return. The call succeeds when every ID is unknown. A repeated ID yields one row and a blank ID does not appear in `not_found`. An empty ID list issues no query.
+- **R-6** — None (`vector_id` on each search-mode result).
+- **R-7** — None.
+
+## Verification
+
+CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/ci.yml`).
+
+- **R-1** — `src/fetch.workers.test.ts` "returns content for all nine surfaces in one call", "returns the non-doc bodies that had no retrieval path before #239".
+- **R-2** — None.
+- **R-3** — `src/fetch.test.ts` "reports the ingest ceiling so the caller can act on it", "marks a body short of the ceiling as whole", "marks a body at the ceiling as truncated", "counts characters, not bytes, so multi-byte bodies are not over-reported", "returns an empty body rather than throwing when the column is absent". `src/fetch.workers.test.ts` "states the source and the ceiling on every response", "flags a row stored at the ingest ceiling".
+- **R-4** — `src/fetch.test.ts` the per-type identity fields group. `src/fetch.workers.test.ts` "carries the per-type identity columns the schema holds".
+- **R-5** — `src/fetch.workers.test.ts` "returns the live rows and lists the unknown ids", "reports every id as missing when none resolve, rather than erroring", "de-duplicates repeated ids instead of returning the row twice", "drops blank ids rather than reporting them as missing rows", "returns an empty response for an empty id list without issuing a query".
+- **R-6** — `src/mcp-stateless-contract.test.ts` "publishes fetch mode as index-derived, truncated, and handle-keyed", `mcp-server/test/search-tool-schema.test.js` "vector_ids description states provenance, ceiling, and partial success" (contract and description).
+- **R-7** — None.
+
+## Implementation
+
+- [src/fetch.ts](../../src/fetch.ts) — stored-content fetch and row assembly
+- [src/mcp.ts](../../src/mcp.ts) — fetch-mode switch and `include_content`

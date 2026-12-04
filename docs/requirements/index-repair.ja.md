@@ -1,0 +1,54 @@
+# 索引の修復（管理 endpoint）
+
+## 目的
+
+通常の取り込みでは届かない索引の欠け・取り残し・古い世代の残りを、運用者や AI が repository 単位で測り、上限付きの呼び出しを重ねて直せるようにする。
+
+## 要求
+
+- **R-1 認証** — 管理 endpoint はすべて `POST` で、`GITHUB_TOKEN` ヘッダが Worker の `GITHUB_TOKEN` と完全一致するときだけ動く。一致しなければ 401。repository を対象にする endpoint は `repo=owner/repo` を要し、無ければ 400。
+- **R-2 欠けた issue / PR の取り込み** — `POST /admin/backfill-issue-index` は、repository の issue 番号 1〜最大番号のうち、索引に issue / PR の行が無い番号を取り込む。本文 hash の一致による skip を飛ばして取り込む。GitHub に無い番号（404）は再試行せずに数える。1 回の上限は既定 15・最大 20 で、次の `cursor` を返す。`cursor` は取り込みに失敗した最初の番号を追い越さない。ただし GitHub に無い番号では止まらない。`dry_run=true` は取得も書き込みもせずに欠けの数を測る。
+- **R-3 取り残した state の修復** — `POST /admin/backfill-issue-state` は、GitHub の `state=open` 一覧を全ページ読み、そこに無い索引済みの `open` 行を dense・sparse の両方で `closed` にする。埋め込みは作り直さない。修復は `open` → `closed` の一方向。一覧が打ち切られる（ページ上限に達する）ときは何もせず中断する。1 回の上限は既定 200・最大 1000 で、次の `cursor` を返す。dense の書き込みが失敗した行は sparse 側も `open` のまま残し、再実行で拾う。`dry_run=true` は数だけを報告する。
+- **R-4 移行前の vector の削除** — `POST /admin/purge-legacy-vectors` は、旧形式の文書の vector ID（`{repo}#doc-{path}`）を repository tree の `.md` と、本文で渡した `paths` から組み直して削除する。再埋め込みはしない。64 バイトを超える ID は送らない。1 回の上限は既定 500・最大 2000 で、次の `cursor` を返す。tree の一覧が打ち切られたときはそれを報告する。`dry_run=true` は削除せずに同じ候補の数を報告する。
+- **R-5 diff の watermark の移動** — `POST /admin/diff-watermark?repo=…&since=…[&phase=forward|backfill]` は、指定した段の diff の watermark を `since` に置く。`since` が無いか読めなければ 400。
+- **R-6 再索引のやり直し** — `POST /admin/reset-hashes` は、repository の issue / release の本文 hash・文書の記録・watermark を消し、その repository の FTS5 の行を消す。次の cron が全件を埋め込み直す。
+- **R-7 資料の識別の補修** — `POST /admin/backfill-source-identities` は、構造化ストアの既存のイベント ID から、索引の行のコメント・review の識別を上限付きで補う。GitHub の再取得や埋め込みは行わない。失敗したときは cursor を動かさない。
+
+ほかの面の管理 endpoint は各ページにある: `/admin/backfill-wiki`（[Wiki 取り込み](wiki-ingestion.ja.md)）、`/admin/backfill-fts-segments`（[全文索引](sparse-index.ja.md)）、`/admin/backfill-edges`（[関係グラフ](graph-expansion.ja.md)）、`/admin/backfill-doc-sparse` と `/admin/doc-sparse-stats`（[文書の全文索引と一致箇所](document-full-text.ja.md)）。
+
+## 適用範囲
+
+- `GITHUB_TOKEN` を Worker secret に設定したデプロイ。GitHub の読み取りは [Worker の GitHub 読み取り](worker-github-access.ja.md) の token を使う。
+- cron ではなく人や AI が呼ぶ。恒久的に失敗する番号では `cursor` が進まないので、呼び出し側が `cursor` を指定して越える。
+
+## 合格条件
+
+- **R-1** — 未。
+- **R-2** — 索引の無い番号だけが取り込まれ、索引が全番号を覆っていれば何も書かれない。GitHub に無い番号は pipeline を呼ばずに数えられ、404 以外のエラーは「無い」と数えずに表に出る。上限で止まると止まった番号の `cursor` が返り、それを渡し続けると欠けが全部埋まる。失敗した番号の手前で `cursor` が留まり、未取り込みが残る間は `done` にならない。`dry_run` は取得も書き込みもしない。
+- **R-3** — GitHub が `open` と示さない行だけが閉じられ、2 回目は何もしない。打ち切られた一覧からは答えない。GitHub のエラーを空の一覧と扱わない。Vectorize の読み取りはまとめて行い、一度に送る ID 数が上限を超えない。vector の無い行は数えた上で sparse 側の修復を止めない。
+- **R-4** — tree の `.md` から組み直した旧 ID だけが削除され、現行の ID と衝突しない。明示した path が先に扱われ、両方にある path は 1 回だけ。`dry_run` は本番と同じ候補を数える。上限で止まると `cursor` が返り、渡し続けると残りが消える。削除はまとめて呼ぶ。
+- **R-5** — 未。
+- **R-6** — 未。
+- **R-7** — 未変更の旧行の識別が補われ、再実行しても結果が同じ。
+
+## 確認方法
+
+CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
+
+- **R-1** — 未。
+- **R-2** — `src/backfill-issue-index.test.ts` 全件。
+- **R-3** — `src/backfill-issue-state.test.ts` 全件。`src/backfill-issue-state.workers.test.ts` 全件。
+- **R-4** — `src/purge-legacy.test.ts` 全件。
+- **R-5** — 未。運用ではレスポンスの `watermarkKey` と `lastPolledAt` で観測できる。
+- **R-6** — 未。
+- **R-7** — `src/memory-e2e.workers.test.ts` 「bounded historical ID backfill repairs unchanged stored events atomically and idempotently」、「event IDs repair unchanged legacy rows without embeddings, and versions/events never alias」。
+
+## 実現
+
+- [src/index.ts](../../src/index.ts) — 管理 endpoint の認証と振り分け
+- [src/backfill-issue-index.ts](../../src/backfill-issue-index.ts) — 欠けた issue / PR の取り込み
+- [src/backfill-issue-state.ts](../../src/backfill-issue-state.ts) — state の修復
+- [src/purge-legacy.ts](../../src/purge-legacy.ts) — 移行前の vector の削除
+- [src/pipeline/legacy-vector-id.ts](../../src/pipeline/legacy-vector-id.ts) — 旧形式の vector ID
+- [src/backfill-source-identities.ts](../../src/backfill-source-identities.ts) — 資料の識別の補修
+- [src/store.ts](../../src/store.ts) — watermark と hash の消去

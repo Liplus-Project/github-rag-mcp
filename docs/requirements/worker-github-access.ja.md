@@ -1,0 +1,48 @@
+# Worker の GitHub 読み取り
+
+## 目的
+
+Worker 自身が GitHub を読む経路（cron、push webhook、管理 endpoint）を、個人ではなく組織に属する token で動かし、個人アカウントが使えなくなっても索引が止まらないようにする。
+
+## 要求
+
+- **R-1 インストールトークン** — `GITHUB_APP_PRIVATE_KEY` が登録されていれば、Worker は組織所有の GitHub App の JWT（RS256）に署名し、`POST /app/installations/{GITHUB_APP_INSTALLATION_ID}/access_tokens` でインストールトークンに交換して読む。JWT の有効期間は GitHub の 10 分の上限に収め、時計のずれを見込む。鍵は PKCS#1・PKCS#8 の PEM をそのまま使える。
+- **R-2 鍵が無いとき** — 鍵が未登録なら、`GITHUB_TOKEN` で読み、token の request を出さない。
+- **R-3 取得できないとき** — 鍵が登録されていて token を取得できない（空や読めない鍵、ID の欠落を含む）ときは、エラーをログに出し、その読み取りを失敗させる。`GITHUB_TOKEN` へ切り替えない。cron はどの repository にも進まずに終わり、push webhook と管理呼び出しは読み取り単位で失敗する。読み取り用の credential が何も無いときも、cron は何もせず終わる。
+- **R-4 使い回し** — token は isolate のメモリにだけ置き、失効の 5 分前まで使い回す。鍵や App が変わったら使い回さない。失敗の後は次の読み取りで取り直す。KV・D1・Durable Object・ログ・応答には書かない。
+- **R-5 予算への算入** — token の request は run 予算の外向き request として数える（[定期取り込み](cron-polling.ja.md) R-2）。成功する request は 1 回の呼び出しあたり最大 1 回。キャッシュから使った token は数えない。
+- **R-6 対象外の経路** — Wiki の cron は GitHub API を読まないので token を求めない。MCP ツールの GitHub 読み取りはサインインした利用者の OAuth token のまま。管理 endpoint の認証は `GITHUB_TOKEN` ヘッダの完全一致のまま（[索引の修復](index-repair.ja.md) R-1）。
+
+## 適用範囲
+
+- 組織に GitHub App を作り、対象 repository にインストールしたデプロイ。`GITHUB_APP_ID` と `GITHUB_APP_INSTALLATION_ID` は `[vars]`、`GITHUB_APP_PRIVATE_KEY` は Worker secret に置く。
+- GitHub は一覧に `Vary: Authorization` を返すため、token が変わると保存した ETag が一致せず、304 の代わりに通常の応答になることがある。予算は通常の応答で数えるので、取り込みの正しさは変わらない。
+
+## 合格条件
+
+- **R-1** — 鍵を登録すると、各経路が 1 回の token request で得たインストールトークンで読む。JWT が 10 分の上限内にある。
+- **R-2** — 鍵が無いとき、各経路が `GITHUB_TOKEN` で読み、token の request が出ない。
+- **R-3** — token を取得できないとき、各経路が何も読まない。`GITHUB_TOKEN` も鍵も無いとき、cron は止まる。App だけで cron が動く。
+- **R-4** — 失効の 5 分前まで同じ token が使われ、鍵や App を変えると取り直す。失敗の後は再び request が出る。
+- **R-5** — 読み取りのたびに token を取り直す状況でも、token の request が数えられる。キャッシュ済みの token は数えない。
+- **R-6** — Wiki の cron は使える App が無くても動き、token の request を出さない。`GITHUB_TOKEN` は管理認証と鍵の無い時の読み取りにだけ使われる。
+
+## 確認方法
+
+CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
+
+- **R-1** — `src/github-app-auth.test.ts` 「stays inside GitHub's 10-minute limit and tolerates clock skew」、「exchanges an App JWT for the installation's token」、「%s reads with the installation token from one token request」。
+- **R-2** — `src/github-app-auth.test.ts` 「returns GITHUB_TOKEN and makes no request」、「%s keeps reading with GITHUB_TOKEN while no key is registered」。
+- **R-3** — `src/github-app-auth.test.ts` 「%s reads nothing when the token cannot be obtained」、「cron runs on the App alone, and stops when no credential is configured」。
+- **R-4** — `src/github-app-auth.test.ts` 「reuses the token until five minutes before it expires」、「does not reuse a token across a changed key or App」、「asks again after a failure」。保存先に書かないことは未。
+- **R-5** — `src/run-budget.test.ts` 「counts the App token request, and not a cached token」、「counts token requests, even when every read renews the token」。
+- **R-6** — `src/github-app-auth.test.ts` 「wiki cron makes no token request and runs without a usable App」、「leave env.GITHUB_TOKEN to admin authentication and the fallback mode」。
+
+テスト名中の `%s` は `light cron` / `comments cron` / `diffs cron` / `push webhook` / `purge-legacy` / `backfill-issue-state` / `backfill-issue-index` に展開される。
+
+## 実現
+
+- [src/github-app-auth.ts](../../src/github-app-auth.ts) — JWT の署名、token の取得と使い回し
+- [src/run-budget.ts](../../src/run-budget.ts) — token request の算入
+- [src/poller.ts](../../src/poller.ts) — cron の読み取り
+- [src/webhook.ts](../../src/webhook.ts) — push webhook の読み取り

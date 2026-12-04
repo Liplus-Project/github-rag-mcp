@@ -1,0 +1,60 @@
+# Search (`search` search mode)
+
+## Purpose
+
+Whether the agent asks in natural language, by identifier or by number, pull back the GitHub state it needs now (issues, PRs, releases, docs, Wiki pages, diffs, comments, reviews) from both semantic closeness and term matches, in few calls.
+
+## Requirements
+
+- **R-1 Mode selection** — `search` is one tool with three modes. With `vector_ids` it is content fetch ([Content fetch](content-fetch.md)); with an empty or omitted `query` it is the activity scan ([Activity scan](activity-scan.md)); otherwise it is search mode.
+- **R-2 Candidate retrieval** — Embed the query and query Vectorize (dense) and D1 FTS5 (sparse, [Full-text index](sparse-index.md)) in parallel. Repo, state, type, milestone and doc `path_prefix` pre-filter both sides. Internal retrieval fetches `top_k × 5` (max 50). `top_k` defaults to 10, max 50.
+- **R-3 Fusion** — Combine both rankings with Reciprocal Rank Fusion: `score = Σ 1 / (60 + rank)` (1-based rank; a candidate present in only one ranking gets only that ranking's contribution), sorted by score descending.
+- **R-4 Post-filters** — `labels` (all must be present) and `assignee` are applied to the fused candidates.
+- **R-5 Rerank and aggregation** — By default the filtered candidates are re-ordered by a cross-encoder ([Rerank](rerank.md)), rows of the same entity are folded into one ([Entity aggregation](entity-aggregation.md)), and the result is cut to `top_k` entities.
+- **R-6 Fusion switch** — `fusion` is `rrf` (when omitted), `dense_only` or `sparse_only`. The input schema declares no default, so an omitted `fusion` stays distinguishable from an explicit `rrf`.
+- **R-7 Literal-query hint** — When `fusion` is omitted and the trimmed query is a single literal token (`#` plus ASCII digits, ASCII digits only, or a 7–40 character hex string containing at least one digit), the response carries `hint: { reason: "literal_query", suggest: { fusion: "sparse_only" }, message }`. Apart from `hint`, the response equals that of a call with explicit `fusion: "rrf"`. Calls with an explicit `fusion`, natural-language queries, scan and fetch get no hint.
+- **R-8 Returned fields** — Each result carries repository, type, state, labels, milestone, assignees, URL, fused score, `vector_id`, and `dense_score`, `sparse_score`, `dense_rank`, `sparse_rank`, `rerank_score`. The top level carries `fusion`, `dense_candidates`, `sparse_candidates`, `rerank_requested`, `rerank_applied` and `filters_unmatched`.
+- **R-9 Unmatched filters** — `repo` is an exact full-slug (`owner/repo`) match. Only when there are zero candidates is an existence check run: if the given repository has no indexed row, `repo` is listed in `filters_unmatched`; if the repository exists but holds no doc under `path_prefix`, `path_prefix` is listed. `filters_unmatched` is always present, and `[]` means no mismatch was confirmed. When the check itself fails, nothing is listed.
+- **R-10 Doc path prefix** — `path_prefix` is accepted only with `type: "doc"`. It is a repository-relative directory ending in `/`, containing no leading `/`, backslash, NUL, empty segment, or `.` / `..`, and at most 64 UTF-8 bytes. Invalid values are rejected. The match includes only paths starting with that prefix, not sibling directories.
+
+## Scope
+
+- `search` called by a signed-in user through the bridge ([MCP surface](mcp-surface.md)).
+- What returns is indexed state, not GitHub's latest. Where the latest aggregate of linked PRs, branches, CI or sub-issues is needed, the caller supplements with `gh` or the webhook side.
+
+## Pass conditions
+
+- **R-1** — With `vector_ids`, the call is a content fetch even when `query` is given; with an empty `query`, dense, sparse and rerank are not used.
+- **R-2** — A repo, type or path-prefix filter restricts both dense and sparse candidates.
+- **R-3** — A candidate in both rankings carries the sum of contributions; one in a single ranking carries that contribution (the other null); results come back in descending score. `k` is 60.
+- **R-4** — Only candidates carrying every requested label remain.
+- **R-5** — `top_k: 10` returns at most 10 entities after folding.
+- **R-6** — `sparse_only` does not query dense; `dense_only` does not query sparse.
+- **R-7** — Queries like `#251` or `2bf5ed5` get a `hint` only when `fusion` is omitted, with counts, ranks and scores equal to explicit `rrf`. Hex-letter-only words such as `defaced`, multiple tokens, and tokens with words attached get none.
+- **R-8** — Every result carries `vector_id` and the debug scores and ranks; without rerank, `rerank_score` is null.
+- **R-9** — A nonexistent repository or a short repository name gets `filters_unmatched: ["repo"]`; a genuine zero-hit search on an existing repository gets `[]`. With candidates present, no check read happens. When the repository is unmatched, `path_prefix` is not blamed.
+  - On failure: when the check read fails, the result is `[]` and no mismatch is asserted.
+- **R-10** — `docs/` is accepted; `docs`, `/docs/` and `docs/../x/` are rejected, and a `type` other than `doc` cannot use it. The 64-byte check counts UTF-8 bytes, not JavaScript characters. `docs-old/` is outside the `docs/` range.
+
+## Verification
+
+CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/ci.yml`).
+
+- **R-1** — `src/literal-query.workers.test.ts` "gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode" (exercises the mode branches). Mode selection itself: none.
+- **R-2** — `src/fts.workers.test.ts` "filters by repo", "filters by type within a repo", "pre-filters doc candidates by repository-relative path prefix" (sparse side). Dense-side filtering: none.
+- **R-3** — `src/fts.test.ts` the reciprocalRankFusion group ("pins the RRF formula score = sum 1/(k+rank), default k=60" and the rest).
+- **R-4** — None.
+- **R-5** — The tests of [Rerank](rerank.md) and [Entity aggregation](entity-aggregation.md).
+- **R-6** — `mcp-server/test/search-tool-schema.test.js` "fusion guidance names sparse_only for exact strings and the literal-query hint" (description). Switch behaviour: none.
+- **R-7** — `src/literal-query.test.ts` the isLiteralQuery and literalQueryHint groups. `src/literal-query.workers.test.ts` "adds the hint to a default call and leaves the response otherwise equal to explicit rrf", "gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode".
+- **R-8** — `src/mcp-stateless-contract.test.ts` "publishes the full search schema over the modern wire".
+- **R-9** — `src/fts.test.ts` the detectUnmatchedFilters group ("flags repo when the filter value selects no indexed row" and six more). `src/fts.workers.test.ts` "separates an unmatched repo filter from a genuine zero-hit search", "matches the full slug exactly (no prefix or suffix match)", "checks the prefix inside the selected repository". `mcp-server/test/search-tool-schema.test.js` "repo description states the full-slug exact match and the unmatched-filter signal".
+- **R-10** — `src/path-prefix.test.ts`, every test. `mcp-server/test/search-tool-schema.test.js` "path_prefix is exposed as a doc-only directory filter".
+
+## Implementation
+
+- [src/mcp.ts](../../src/mcp.ts) — `search` processing flow
+- [src/search-contract.ts](../../src/search-contract.ts) — input/output contract
+- [src/fts.ts](../../src/fts.ts) — sparse search, RRF, unmatched-filter detection
+- [src/literal-query.ts](../../src/literal-query.ts) — literal-query detection
+- [src/path-prefix.ts](../../src/path-prefix.ts) — doc path prefix

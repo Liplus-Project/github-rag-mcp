@@ -1,0 +1,49 @@
+# MCP surface (protocol revision and tool contract)
+
+## Purpose
+
+Let an AI agent call the Worker's MCP tools through the local bridge and pull back indexed GitHub state.
+
+## Requirements
+
+- **R-1 Single protocol revision** — The Worker serves MCP protocol revision `2026-07-28` only. A request missing the per-request `_meta` that this revision requires (protocol version and client capabilities), a 2025-era `initialize` included, receives an unsupported-protocol-version error that names the revision served. No compatibility lane answers it.
+- **R-2 No sessions** — Each request is handled by a server assembled for that request. No `mcp-session-id` is issued. User identity is taken from the OAuth props of the request being handled.
+- **R-3 Tools exposed** — Exactly four tools are exposed: `search`, `memory_history`, `record_source_use`, `record_outcome`.
+- **R-4 Source of the tool contract** — Input/output schemas, defaults, bounds, descriptions and annotations are owned by the Worker's contract. The bridge ships JSON generated from it and answers `tools/list` from that JSON, with no authentication or network needed. The shipped JSON and the contract the Worker actually serves match down to nested schemas.
+- **R-5 Bridge pins the revision** — The bridge does not negotiate; it pins `2026-07-28` when talking to the Worker. It connects with POST only and never sends `initialize`.
+
+## Scope
+
+- MCP clients that reach the Worker through the npx bridge (`mcp-server/`). The bridge's package declares stdio as its only transport, so no third-party client negotiates a revision with the Worker directly.
+- The surface the bridge presents to its client (Claude Desktop and others) stays on the 2025 line and is outside these requirements.
+- An older bridge pinned to another revision stops working under R-1.
+
+## Pass conditions
+
+- **R-1** — A request without `_meta`, and a 2025-era `initialize`, receive an error naming `2026-07-28`, and no tool runs.
+- **R-2** — No request in the bridge–Worker exchange carries `mcp-session-id`, and tools can be called without establishing a session.
+- **R-3** — `tools/list` returns exactly the four tools.
+- **R-4** — The shipped JSON's input/output schemas and descriptions equal the Worker contract, and equal the schemas and annotations the Worker actually serves. Any mismatch fails CI.
+  - On failure: changing the contract without regenerating the JSON fails the CI schema-drift check.
+- **R-5** — Every request the bridge sends is a POST, the first is `server/discover`, none is `initialize`, and each carries `2026-07-28` in `_meta`.
+
+## Verification
+
+CI runs the root `npm test` (vitest for everything except `*.workers.test.ts`, which run under the workers vitest config) and `npm test` in `mcp-server/` (`node --test`). Schema drift is checked by `node scripts/check-schema-drift.mjs` (`.github/workflows/ci.yml`).
+
+- **R-1** — `src/mcp-stateless-contract.test.ts` "rejects the pre-flip bridge instead of serving it a compatibility lane".
+- **R-2** — `src/mcp-stateless-contract.test.ts` "serves the bridge's pinned client without a session handshake".
+- **R-3** — `src/mcp-stateless-contract.test.ts` "serves the bridge's pinned client without a session handshake" (the tool-name list).
+- **R-4** — `src/memory-contract.test.ts` "mirrors exact nested input/output schemas and descriptions", "serves all schemas, instructions and truthful annotations over the real protocol" (run in CI by `scripts/check-schema-drift.mjs`). Answering `tools/list` without network: none.
+- **R-5** — `src/mcp-stateless-contract.test.ts` "serves the bridge's pinned client without a session handshake".
+
+## Implementation
+
+- [src/mcp.ts](../../src/mcp.ts) — MCP server and tool registration
+- [src/index.ts](../../src/index.ts) — `/mcp` routing
+- [src/search-contract.ts](../../src/search-contract.ts) — `search` input/output contract
+- [src/memory-contract.ts](../../src/memory-contract.ts) — feedback memory tool contracts
+- [scripts/generate-tool-contracts.mjs](../../scripts/generate-tool-contracts.mjs) — generation of the shipped JSON
+- [scripts/check-schema-drift.mjs](../../scripts/check-schema-drift.mjs) — contract equality check
+- [mcp-server/server/remote-client.js](../../mcp-server/server/remote-client.js) — bridge-to-Worker connection
+- [mcp-server/server/tools.js](../../mcp-server/server/tools.js) — bridge tool list
