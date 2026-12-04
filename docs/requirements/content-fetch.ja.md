@@ -1,0 +1,47 @@
+# 本文の取得（`vector_ids` と `include_content`）
+
+## 目的
+
+検索であたりを付けた行の本文を、`gh` や grep に持ち替えずに同じツールで読めるようにする。読んだ本文が索引の複製か GitHub の最新かを、応答の形で区別できるようにする。
+
+## 要求
+
+- **R-1 保存済み本文の取得** — `vector_ids` を渡すと、索引がその行について持っている本文を返す。対象は索引済みの全種類（issue・PR・コメント・review・行コメント・release・diff・文書・Wiki）。本文は D1 から読み、GitHub API は呼ばない。
+- **R-2 優先と絞り込み** — `vector_ids` があれば `query`・並び順・すべての絞り込みを無視する。1 回に渡せる ID は最大 50。
+- **R-3 由来の表示** — 応答は `content_source: "index"` と `content_max_chars`（取り込み上限 8000）を持ち、各行は `content_chars` と `content_truncated` を持つ。`content_truncated` は文字数が上限に達していれば `true` とする。
+- **R-4 行の識別** — 各行は渡された `vector_id` と、種類ごとの識別（release の tag、文書の path、Wiki の slug、diff の commit SHA と file path、行コメントの diff 上の位置、コメントの親番号）を持つ。
+- **R-5 部分的な成功** — 知らない ID・失効した ID は `not_found` に載せ、残りの行は返す。同じ ID を重ねて渡しても 1 行だけ返し、空の ID は無視する。1 件も解決しなくてもエラーにしない。
+- **R-6 `vector_id` の配布** — search mode の結果と、その `same_entity.others` の各要素は `vector_id` を持つ。スキャンの行は持たない。`vector_id` は結果から行に届くための取っ手であり、永続的な識別子ではない。
+- **R-7 最新本文の inline** — `include_content: true` のときは、上位の文書の本文を GitHub contents API から、Wiki の本文を `raw.githubusercontent.com/wiki` から読み、結果に inline する。種類ごとに最大 5 件。文書・Wiki 以外の行には影響しない。
+
+## 適用範囲
+
+- `search` の fetch mode（R-1〜R-5）と search mode（R-6、R-7）。
+- 保存済み本文は埋め込みの入力と同じもので、8000 文字で切られている。最新の全文が要るときは `include_content` か GitHub を読む。
+
+## 合格条件
+
+- **R-1** — 9 種類すべての行の本文が 1 回の呼び出しで返る。
+- **R-2** — `vector_ids` を渡すと、`query` や絞り込みが結果を変えない。
+- **R-3** — 上限未満の本文は `content_truncated: false`、上限ちょうどの本文は `true`。文字数はバイトではなく文字で数える。本文の列が無い行は空の本文を返す。
+- **R-4** — release に tag、文書に path、Wiki に slug、diff に commit の位置、行コメントに diff の位置、コメントに親番号が付く。issue 行には種類固有のフィールドが付かない。
+- **R-5** — 知らない ID が `not_found` に入り、他の行は返る。全 ID が未知でも成功する。重複 ID は 1 行、空の ID は `not_found` に入らない。空の ID 一覧では問い合わせを発行しない。
+- **R-6** — 未（search mode の各結果の `vector_id`）。
+- **R-7** — 未。
+
+## 確認方法
+
+CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実行する（`.github/workflows/ci.yml`）。
+
+- **R-1** — `src/fetch.workers.test.ts` 「returns content for all nine surfaces in one call」、「returns the non-doc bodies that had no retrieval path before #239」。
+- **R-2** — 未。
+- **R-3** — `src/fetch.test.ts` 「reports the ingest ceiling so the caller can act on it」、「marks a body short of the ceiling as whole」、「marks a body at the ceiling as truncated」、「counts characters, not bytes, so multi-byte bodies are not over-reported」、「returns an empty body rather than throwing when the column is absent」。`src/fetch.workers.test.ts` 「states the source and the ceiling on every response」、「flags a row stored at the ingest ceiling」。
+- **R-4** — `src/fetch.test.ts` の per-type identity fields 群。`src/fetch.workers.test.ts` 「carries the per-type identity columns the schema holds」。
+- **R-5** — `src/fetch.workers.test.ts` 「returns the live rows and lists the unknown ids」、「reports every id as missing when none resolve, rather than erroring」、「de-duplicates repeated ids instead of returning the row twice」、「drops blank ids rather than reporting them as missing rows」、「returns an empty response for an empty id list without issuing a query」。
+- **R-6** — `src/mcp-stateless-contract.test.ts` 「publishes fetch mode as index-derived, truncated, and handle-keyed」、`mcp-server/test/search-tool-schema.test.js` 「vector_ids description states provenance, ceiling, and partial success」（契約と説明）。
+- **R-7** — 未。
+
+## 実現
+
+- [src/fetch.ts](../../src/fetch.ts) — 保存済み本文の取得と行の組み立て
+- [src/mcp.ts](../../src/mcp.ts) — fetch mode の切り替えと `include_content`

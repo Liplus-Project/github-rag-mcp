@@ -1,0 +1,48 @@
+# 時系列スキャン（`search` の scan mode）
+
+## 目的
+
+「この期間に何が変わったか」を、検索語なしで時刻順に読めるようにする。古い期間にも届き、「該当なし」と「読み切れていない」を呼び出し側が区別できるようにする。
+
+## 要求
+
+- **R-1 スキャンへの切り替え** — `vector_ids` が無く `query` が空か省略のとき、Vectorize・FTS5・再順位付けを通らず、構造化ストアから各面（issue / PR・release・文書・Wiki・diff・コメント・review）の行を集める。並びは `sort` の `updated_desc`（省略時）か `created_desc`。
+- **R-2 時間の窓** — 窓は半開区間 `[since, until)` で、各面がそれぞれの時刻の列（更新時刻・公開時刻・commit 日時）に対して、ストア側の条件として適用する。窓の中は新しい順に面ごとの上限まで読む。窓に行があれば、窓がどれほど古くても返る。
+- **R-3 既定の窓** — `since` を省くと `until` の 7 日前、`until` も省くと現在の 7 日前を使う。
+- **R-4 文書の path prefix** — `type: "doc"` の `path_prefix` はストア側の問い合わせに渡し、返った行も前方一致で確かめる。prefix 外の新しい文書がどれほど多くても、prefix 内の行が返る。
+- **R-5 打ち切りの報告** — 応答の上位に `truncated` を持つ。面の上限まで読んだとき、または集めた行が `top_k` を超えたときに `true` にする。呼び出し側は、返った最も古い行の時刻を次の `until` にして遡れる。
+- **R-6 repository の不一致** — 候補が 0 件で、すべての取得元が完了したときだけ、時間・種類・path の条件を外して、構造化ストアの全面で `repo` の行があるかを確かめる。どこにも無ければ `filters_unmatched` に `repo` を載せる。窓の外や別の種類にだけある repository は `[]`。確認の失敗や不正な応答では載せない。スキャンでは `path_prefix` の不一致を判定しない。
+- **R-7 同一実体の集約** — 時刻順に並べた後、件数で切る前に同じ実体の行をまとめる（[同一実体の集約](entity-aggregation.ja.md)）。
+
+## 適用範囲
+
+- `search` を `query` なしで呼んだとき。`vector_ids` があれば本文の取得が優先する（[本文の取得](content-fetch.ja.md)）。
+- 行は構造化ストアから読むため、`vector_id` を持たない。
+
+## 合格条件
+
+- **R-1** — スキャンで dense・sparse・再順位付けが呼ばれない。
+- **R-2** — 1,200 行を超える索引の古い広い窓・古い狭い窓に、その窓の行がちょうど返る。新しい側の窓も従来どおり返る。`since` の時刻の行は含まれ、`until` の時刻の行は含まれない。上限を超える窓では新しい側から上限件が返る。各面は自分の時刻の列で窓を切る。
+- **R-3** — `until` だけを渡すと、`until` の 7 日前から `until` までが窓になる。
+- **R-4** — prefix 外の新しい文書が上限を埋める状況でも、prefix 内の文書が返る。
+- **R-5** — ストアの上限で読み切ったとき、または集めた行が 1 ページより多いときに `truncated: true`。空の窓では `false`。返った最古の時刻で遡ると、ページを重ねて全件に届く。
+- **R-6** — 存在しないフルスラッグと短い repository 名で `["repo"]`、存在する repository の空の窓で `[]`。どの面にだけある repository でも `[]`。取得元の 1 つが使えないときは不一致を主張しない。候補があるとき、`repo` が無いとき、取得が完了していないときは確認しない。
+- **R-7** — [同一実体の集約](entity-aggregation.ja.md) の合格条件に従う。
+
+## 確認方法
+
+CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
+
+- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（スキャンの経路を通る）。dense・sparse を呼ばないことは未。
+- **R-2** — `src/scan.workers.test.ts` 「reaches a wide old window (was: 0 results, index held 1,200+ rows)」、「reaches a narrow old window and returns exactly its rows」、「keeps the newest-side window working (the case that never broke)」。`src/store.workers.test.ts` の recency window 群（「reaches a window older than the newest `limit` rows」、「treats the window as half-open: since inclusive, until exclusive」、「caps inside the window, newest first, when the window overflows」、「keeps the repo filter and the window independent」、「passes `until` through the /recent-diffs endpoint」、「omitting `until` still means up to now」、「windows the other surfaces on their own timestamp column」）。
+- **R-3** — `src/scan.workers.test.ts` 「anchors the default `since` to `until` when only `until` is given」。
+- **R-4** — `src/scan.workers.test.ts` 「pushes the prefix below the recency cap instead of starving matching docs」。
+- **R-5** — `src/scan.workers.test.ts` 「flags truncated when the store cap ends the read」、「flags truncated when the merged set is longer than the page」、「reports an empty window as not truncated」、「walks backwards page by page using the oldest row returned」。
+- **R-6** — `src/scan.workers.test.ts` 「distinguishes a missing full slug and a short repo name from an empty window」、「includes repo present only in %s」、「does not turn an unavailable structured source into absence」。`src/scan.test.ts` 「skips probe without repo and when candidates exist」、「does not probe incomplete candidate reads」、「reports only an explicit successful absence result」。`src/mcp-stateless-contract.test.ts` 「serializes scan filters_unmatched on zero-result responses」。
+- **R-7** — [同一実体の集約](entity-aggregation.ja.md) のテスト。
+
+## 実現
+
+- [src/scan.ts](../../src/scan.ts) — スキャンの集約、既定の窓、repository の確認
+- [src/store.ts](../../src/store.ts) — 各面の時間の窓
+- [src/mcp.ts](../../src/mcp.ts) — モードの切り替えと応答

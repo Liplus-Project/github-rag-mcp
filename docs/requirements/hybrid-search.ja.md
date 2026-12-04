@@ -1,0 +1,60 @@
+# 検索（`search` の search mode）
+
+## 目的
+
+エージェントが自然文・識別子・番号のどれで問うても、意味の近さと語の一致の両方から、いま必要な GitHub の状態（issue・PR・release・文書・Wiki・diff・コメント・review）を少ない呼び出しで引き出せるようにする。
+
+## 要求
+
+- **R-1 モードの選び方** — `search` は 1 つのツールで 3 つのモードを持つ。`vector_ids` があれば本文の取得（[本文の取得](content-fetch.ja.md)）、`query` が空か省略なら時系列スキャン（[時系列スキャン](activity-scan.ja.md)）、それ以外が search mode。
+- **R-2 候補の取得** — クエリを埋め込み、Vectorize（dense）と D1 FTS5（sparse、[全文索引](sparse-index.ja.md)）を並列に引く。repo・state・種類・milestone・文書の `path_prefix` は両側で検索前に絞る。内部の取得件数は `top_k × 5`（最大 50）。`top_k` は既定 10、最大 50。
+- **R-3 融合** — 両方の順位を Reciprocal Rank Fusion で合成する。`score = Σ 1 / (60 + rank)`（rank は 1 始まり、片方にしか無い候補はその片方だけの寄与）で、score の降順に並べる。
+- **R-4 後からの絞り込み** — `labels`（すべて含む）と `assignee` は融合後の候補に適用する。
+- **R-5 再順位付けと集約** — 既定では絞り込み後の候補を cross-encoder で並べ直し（[再順位付け](rerank.ja.md)）、同じ実体の行を 1 件にまとめ（[同一実体の集約](entity-aggregation.ja.md)）、実体の数で `top_k` 件に切って返す。
+- **R-6 融合の切り替え** — `fusion` は `rrf`（省略時）、`dense_only`、`sparse_only`。入力 schema は既定値を宣言せず、省略と明示の `rrf` を区別できるようにする。
+- **R-7 literal クエリの案内** — `fusion` を省略し、前後の空白を除いたクエリが literal トークン 1 つ（`#` と ASCII 数字、ASCII 数字だけ、数字を 1 文字以上含む 7〜40 文字の 16 進）のとき、応答に `hint: { reason: "literal_query", suggest: { fusion: "sparse_only" }, message }` を付ける。`hint` 以外の応答は `fusion: "rrf"` を明示した呼び出しと同じにする。`fusion` を明示した呼び出し、自然文、スキャン、本文の取得には付けない。
+- **R-8 返す値** — 各結果は repository・種類・state・label・milestone・assignee・URL・融合 score・`vector_id` と、`dense_score`・`sparse_score`・`dense_rank`・`sparse_rank`・`rerank_score` を持つ。応答の上位には `fusion`、`dense_candidates`、`sparse_candidates`、`rerank_requested`、`rerank_applied`、`filters_unmatched` を持つ。
+- **R-9 絞り込みの不成立** — `repo` はフルスラッグ（`owner/repo`）の完全一致。候補が 0 件のときだけ存在確認を行い、指定した repository に索引済みの行が 1 件も無ければ `filters_unmatched` に `repo` を、repository はあるがその中に `path_prefix` に当たる文書が無ければ `path_prefix` を載せる。`filters_unmatched` は常に存在し、`[]` は不一致が確認されなかったことを表す。確認自体が失敗したときは何も載せない。
+- **R-10 文書の path prefix** — `path_prefix` は `type: "doc"` のときだけ使える。repository からの相対 directory で、末尾が `/`、先頭 `/`・バックスラッシュ・NUL・空の segment・`.` / `..` を含まず、UTF-8 で 64 バイト以内。満たさない値は拒否する。前方一致は、その prefix で始まる path だけを含み、隣の directory を含まない。
+
+## 適用範囲
+
+- サインイン済みの利用者が、ブリッジ経由で呼ぶ `search`（[MCP 提供面](mcp-surface.ja.md)）。
+- 返るのは索引済みの状態で、GitHub の最新状態ではない。linked PR・branch・CI・sub-issue などの最新の集約が必要なときは、`gh` や webhook 側で補う。
+
+## 合格条件
+
+- **R-1** — `vector_ids` を渡すと `query` があっても本文の取得になり、`query` を空にすると dense・sparse・再順位付けを通らない。
+- **R-2** — repo・種類・path prefix の指定で、dense・sparse のどちらの候補もその範囲に限られる。
+- **R-3** — 両方に出た候補は寄与の合計、片方だけの候補は片方の寄与（もう片方は null）を持ち、score の降順で返る。`k` は 60。
+- **R-4** — 指定した label をすべて持つ候補だけが残る。
+- **R-5** — `top_k: 10` に対して、まとめた後の実体が最大 10 件返る。
+- **R-6** — `sparse_only` で dense が引かれず、`dense_only` で sparse が引かれない。
+- **R-7** — `#251`、`2bf5ed5` のようなクエリに省略時だけ `hint` が付き、件数・順位・score は明示 `rrf` と同じ。`defaced` のような 16 進の英字だけの語、複数トークン、前後に語が付いたトークンには付かない。
+- **R-8** — 結果ごとに `vector_id` と debug 用の score・順位があり、rerank を使わないときは `rerank_score` が null。
+- **R-9** — 存在しない repository、短い repository 名には `filters_unmatched: ["repo"]` が付く。存在する repository での本当の 0 件では `[]`。候補があるときは確認の読み取りが起きない。repository が不一致のときは `path_prefix` を責めない。
+  - 失敗時: 確認の読み取りが失敗したときは `[]` で、不一致を主張しない。
+- **R-10** — `docs/` は通り、`docs`・`/docs/`・`docs/../x/` は拒否され、`type` が `doc` 以外では使えない。64 バイトの判定は JavaScript の文字数ではなく UTF-8 バイト数。`docs/` の範囲に `docs-old/` が入らない。
+
+## 確認方法
+
+CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実行する（`.github/workflows/ci.yml`）。
+
+- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（モードの分岐を通る）。モード選択そのものの確認は未。
+- **R-2** — `src/fts.workers.test.ts` 「filters by repo」、「filters by type within a repo」、「pre-filters doc candidates by repository-relative path prefix」（sparse 側）。dense 側の絞り込みは未。
+- **R-3** — `src/fts.test.ts` の reciprocalRankFusion 群（「pins the RRF formula score = sum 1/(k+rank), default k=60」ほか）。
+- **R-4** — 未。
+- **R-5** — [再順位付け](rerank.ja.md)、[同一実体の集約](entity-aggregation.ja.md) のテスト。
+- **R-6** — `mcp-server/test/search-tool-schema.test.js` 「fusion guidance names sparse_only for exact strings and the literal-query hint」（説明文）。切り替えの動作は未。
+- **R-7** — `src/literal-query.test.ts` の isLiteralQuery 群と literalQueryHint 群。`src/literal-query.workers.test.ts` 「adds the hint to a default call and leaves the response otherwise equal to explicit rrf」、「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」。
+- **R-8** — `src/mcp-stateless-contract.test.ts` 「publishes the full search schema over the modern wire」。
+- **R-9** — `src/fts.test.ts` の detectUnmatchedFilters 群（「flags repo when the filter value selects no indexed row」ほか 7 件）。`src/fts.workers.test.ts` 「separates an unmatched repo filter from a genuine zero-hit search」、「matches the full slug exactly (no prefix or suffix match)」、「checks the prefix inside the selected repository」。`mcp-server/test/search-tool-schema.test.js` 「repo description states the full-slug exact match and the unmatched-filter signal」。
+- **R-10** — `src/path-prefix.test.ts` 全件。`mcp-server/test/search-tool-schema.test.js` 「path_prefix is exposed as a doc-only directory filter」。
+
+## 実現
+
+- [src/mcp.ts](../../src/mcp.ts) — `search` の処理の流れ
+- [src/search-contract.ts](../../src/search-contract.ts) — 入出力の契約
+- [src/fts.ts](../../src/fts.ts) — sparse の検索、RRF、絞り込みの不成立の判定
+- [src/literal-query.ts](../../src/literal-query.ts) — literal クエリの判定
+- [src/path-prefix.ts](../../src/path-prefix.ts) — 文書の path prefix

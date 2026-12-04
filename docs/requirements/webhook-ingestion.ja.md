@@ -1,0 +1,60 @@
+# Webhook 取り込み
+
+## 目的
+
+GitHub で issue・PR・release・コメント・review・push が起きたとき、cron を待たずに索引へ反映し、検索が最新の状態を返せるようにする。
+
+## 要求
+
+- **R-1 受け付けの検証** — `POST /webhooks/github` は、送信元が GitHub の webhook 用 IP で、かつ `X-Hub-Signature-256` が `GITHUB_WEBHOOK_SECRET` による本文の HMAC-SHA256 と一致するときだけ処理する。IP が外れれば 403、署名が無いか一致しなければ 401、secret が未設定なら 500 を返し、何も書かない。
+- **R-2 対象イベント** — `issues`、`pull_request`、`release`、`push`、`issue_comment`、`pull_request_review`、`pull_request_review_comment` を処理する。それ以外のイベントには 202 と `action: "ignored"` を返し、何も書かない。
+- **R-3 issue / PR / release** — 作成・更新の配信では、本文が変わっていれば埋め込みを作り直して dense・sparse の両索引と構造化ストアを更新する。本文が同じで state・label・milestone・assignee だけが変わったときは、埋め込みを作り直さずに両索引のメタデータを更新する（[埋め込みと索引への書き込み](embedding-and-indexing.ja.md) R-4）。削除の配信では dense・sparse の両索引から消す。
+- **R-4 コメントと review** — issue / PR のコメント、PR の review、行コメントを親の issue / PR 番号に紐づけて索引する。送信者のログインが `[bot]` で終わるもの、前後の空白を除いた本文が 10 文字未満のものは索引しない。
+- **R-5 コメント削除の取り残し防止** — issue コメントの削除の配信では、dense・sparse の両方の削除が成功するまで構造化ストアの記録を残す。どちらかの削除、または記録の削除が失敗したときは 503 を返す。
+- **R-6 push の diff** — 既定ブランチへの push だけを扱う。push に含まれる commit ごとに、変更された file 1 つを 1 件の diff として索引する（commit message・file path・patch を入力にする）。削除済みのファイルや `.md` 以外のファイルも対象にする。
+- **R-7 push の文書** — 既定ブランチへの push で追加・変更された `.md` 文書を索引し直す。同じ push の中で追加と削除が重なったときは、後の commit の操作を採る。
+- **R-8 push での文書削除** — push で消えた `.md` 文書は、Vectorize・D1 FTS5・構造化ストアの 3 面をそれぞれ独立に消す。1 面の失敗で他の面の削除や、後続の文書の削除を止めない。構造化ストアの記録は他の 2 面が消えたときだけ消す。応答の `deleted` は 3 面すべてが消えた文書の数で、`removed - deleted` が部分失敗の数になる。
+- **R-9 関係エッジ** — issue / PR の本文を埋め込んだ配信では、その本文の `## Related Issues` から関係エッジを作り直す。メタデータだけの配信ではエッジに触れない。削除の配信では、その item から出るエッジとその item へ向くエッジの両方を消す（[関係グラフ](graph-expansion.ja.md) R-2）。
+
+## 適用範囲
+
+- GitHub App の webhook を Worker の `/webhooks/github` に向けて設定したデプロイ。
+- webhook で取りこぼした変更や、webhook を設定する前の履歴は [定期取り込み](cron-polling.ja.md) が補う。Wiki には webhook が無いため、[Wiki 取り込み](wiki-ingestion.ja.md) だけが扱う。
+
+## 合格条件
+
+- **R-1** — GitHub の公開例の署名を持つ本文が受け付けられる。本文を 1 バイトでも変える、secret を変える、署名の形が崩れている（接頭辞なし・空）ときは 401 で、どの索引にも書き込みが起きない。
+- **R-2** — 対象外のイベント（例: `star`）に 202 と `action: "ignored"` が返る。
+- **R-3** — issue の本文を変えると、検索で新しい本文が返る。label だけを変えると、埋め込みの呼び出しが起きずに label の絞り込み結果が変わる。削除した issue は検索に出ない。
+- **R-4** — `[bot]` の送信者のコメントと 10 文字未満のコメントが検索に出ない。ログインに `bot` を含むだけの人間のコメントは索引される。
+- **R-5** — 削除の途中で dense・sparse・記録のいずれかが失敗すると 503 が返り、記録が残る。同じ配信を送り直すと削除が完了する。
+- **R-6** — 既定ブランチ以外への push では何も索引されない。既定ブランチへの push の後、`type: "diff"` の検索でその commit の各 file が引ける。
+- **R-7** — push で変えた `.md` の新しい内容が検索で返る。
+- **R-8** — Vectorize の削除が失敗しても FTS5 行と記録の削除が試みられ、FTS5 の削除が失敗したときは記録が残る。push に文書の削除が無ければ削除処理は走らない。
+- **R-9** — 本文を編集すると関係エッジが新しい本文どおりに置き換わり、メタデータだけの配信ではエッジが変わらない。削除の配信の後、その item を端点に持つエッジが残らない。
+
+## 確認方法
+
+CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
+
+- **R-1** — `src/webhook.test.ts` 「accepts a signature matching GitHub's published example vector」、「rejects a tampered body」、「rejects a wrong secret」、「rejects malformed / unprefixed / empty signatures」。IP の検証と secret 未設定の 500 は未。
+- **R-2** — 未。
+- **R-3** — メタデータだけの更新は `src/pipeline/embed-issue.test.ts` 「writes both the dense and the sparse side, then advances the baseline」ほか（[埋め込みと索引への書き込み](embedding-and-indexing.ja.md) R-4）。本文の更新と削除の配信は未。
+- **R-4** — `src/pipeline/ingest-filter.test.ts` 「flags [bot]-suffixed logins」、「passes human logins (including ones containing 'bot')」、「rejects short / whitespace-only bodies」、「accepts bodies whose trimmed length is at or above the floor」。
+- **R-5** — `src/webhook-comment-deletion.workers.test.ts` 「handles ${failure} and explicit redelivery」（`${failure}` は `fts` / `vector` / `store-response` / `store-throw` / `none`）。
+- **R-6** — diff の埋め込みは [埋め込みと索引への書き込み](embedding-and-indexing.ja.md) R-5 のテストが見る。既定ブランチの判定は未。
+- **R-7** — 未。
+- **R-8** — `src/webhook-push-docs.test.ts` 「tears down all three surfaces for a removed doc」、「keeps tearing down the later surfaces when Vectorize fails」、「keeps the store record when the FTS5 delete fails」、「keeps tearing down the other surfaces when the store DELETE fails」、「keeps reaping later docs after one of them fails」、「leaves the reap alone when the push removed no docs」。
+- **R-9** — `src/webhook-issue-edges.workers.test.ts` 「rebuilds edges on an embedded edit and leaves them on a metadata-only delivery」、「tears down both directions on a deleted delivery」。
+
+## 実現
+
+- [src/webhook.ts](../../src/webhook.ts) — 受け付けの検証とイベントごとの処理
+- [src/github-ip.ts](../../src/github-ip.ts) — GitHub の webhook 用 IP の判定
+- [src/pipeline/embed-issue.ts](../../src/pipeline/embed-issue.ts) — issue / PR の索引
+- [src/pipeline/embed-release.ts](../../src/pipeline/embed-release.ts) — release の索引
+- [src/pipeline/embed-comment.ts](../../src/pipeline/embed-comment.ts) — コメントと review の索引
+- [src/pipeline/ingest-filter.ts](../../src/pipeline/ingest-filter.ts) — bot と短い本文の除外
+- [src/pipeline/embed-diff.ts](../../src/pipeline/embed-diff.ts) — diff の索引
+- [src/pipeline/embed-doc.ts](../../src/pipeline/embed-doc.ts) — 文書の索引
+- [src/graph.ts](../../src/graph.ts) — 関係エッジの抽出と削除
