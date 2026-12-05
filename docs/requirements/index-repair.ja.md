@@ -14,11 +14,11 @@
 - **R-6 再索引のやり直し** — `POST /admin/reset-hashes` は、repository の issue / release の本文 hash・文書の記録・watermark を消し、その repository の FTS5 の行を消す。次の cron が全件を埋め込み直す。
 - **R-7 資料の識別の補修** — `POST /admin/backfill-source-identities` は、構造化ストアの既存のイベント ID から、索引の行のコメント・review の識別を上限付きで補う。GitHub の再取得や埋め込みは行わない。失敗したときは cursor を動かさない。
 
-ほかの面の管理 endpoint は各ページにある: `/admin/backfill-wiki`（[Wiki 取り込み](wiki-ingestion.ja.md)）、`/admin/backfill-fts-segments`（[全文索引](sparse-index.ja.md)）、`/admin/backfill-edges`（[関係グラフ](graph-expansion.ja.md)）、`/admin/backfill-doc-sparse` と `/admin/doc-sparse-stats`（[文書の全文索引と一致箇所](document-full-text.ja.md)）。
+ほかの面の管理 endpoint は各ページにある: `/admin/backfill-wiki`（[Wiki 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.ja.md)）、`/admin/backfill-fts-segments`（[全文索引](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.ja.md)）、`/admin/backfill-edges`（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md)）、`/admin/backfill-doc-sparse` と `/admin/doc-sparse-stats`（[文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md)）。
 
 ## 適用範囲
 
-- `GITHUB_TOKEN` を Worker secret に設定したデプロイ。GitHub の読み取りは [Worker の GitHub 読み取り](worker-github-access.ja.md) の token を使う。
+- `GITHUB_TOKEN` を Worker secret に設定したデプロイ。GitHub の読み取りは [Worker の GitHub 読み取り](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.ja.md) の token を使う。
 - cron ではなく人や AI が呼ぶ。恒久的に失敗する番号では `cursor` が進まないので、呼び出し側が `cursor` を指定して越える。
 
 ## 合格条件
@@ -45,10 +45,10 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/index.ts](../../src/index.ts) — 管理 endpoint の認証と振り分け
-- [src/backfill-issue-index.ts](../../src/backfill-issue-index.ts) — 欠けた issue / PR の取り込み
-- [src/backfill-issue-state.ts](../../src/backfill-issue-state.ts) — state の修復
-- [src/purge-legacy.ts](../../src/purge-legacy.ts) — 移行前の vector の削除
-- [src/pipeline/legacy-vector-id.ts](../../src/pipeline/legacy-vector-id.ts) — 旧形式の vector ID
-- [src/backfill-source-identities.ts](../../src/backfill-source-identities.ts) — 資料の識別の補修
-- [src/store.ts](../../src/store.ts) — watermark と hash の消去
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — 管理 endpoint の認証と振り分け
+- [src/backfill-issue-index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-issue-index.ts) — 欠けた issue / PR の取り込み
+- [src/backfill-issue-state.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-issue-state.ts) — state の修復
+- [src/purge-legacy.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/purge-legacy.ts) — 移行前の vector の削除
+- [src/pipeline/legacy-vector-id.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/legacy-vector-id.ts) — 旧形式の vector ID
+- [src/backfill-source-identities.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-source-identities.ts) — 資料の識別の補修
+- [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — watermark と hash の消去

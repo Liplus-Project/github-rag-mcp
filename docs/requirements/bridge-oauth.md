@@ -6,7 +6,7 @@ Let the bridge running on the user's machine obtain and renew the Worker's acces
 
 ## Requirements
 
-- **R-1 Choosing the client** — If the Worker's metadata shows `client_id_metadata_document_supported: true` and an https `issuer`, the bridge sends that authorization request once, without following redirects, before opening a browser. On `302` it uses the Worker's document ([Worker OAuth authorization](oauth-authorization.md) R-2) as `client_id`. Any other response, an error, or a server without the advertisement falls back to Dynamic Client Registration and `oauth-client.json`. Using the document does not rewrite `oauth-client.json`.
+- **R-1 Choosing the client** — If the Worker's metadata shows `client_id_metadata_document_supported: true` and an https `issuer`, the bridge sends that authorization request once, without following redirects, before opening a browser. On `302` it uses the Worker's document ([Worker OAuth authorization](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/oauth-authorization.md) R-2) as `client_id`. Any other response, an error, or a server without the advertisement falls back to Dynamic Client Registration and `oauth-client.json`. Using the document does not rewrite `oauth-client.json`.
 - **R-2 Reusing a registration** — A cached registration is reused only when its redirect URI set contains every localhost callback URI this flow needs. Otherwise, or when it is malformed, the registration is replaced before authorization.
 - **R-3 Shared token file** — Each time a credential is needed, the shared token file is read and updates saved by another process are taken in. A valid existing credential is used without opening a browser. Tokens and registrations are replaced atomically with complete files.
 - **R-4 Never reusing an invalid token** — A token found invalid by a 401 or a refresh failure is not reused from memory or disk. A 401 invalidates the bearer that was sent and silently attempts a refresh. A refresh that returns the same invalid token is not adopted, and a newer token is not rejected. A token saved by another process during a refresh failure or an in-flight request is used, not overwritten.
@@ -43,6 +43,6 @@ CI runs `npm test` in `mcp-server/` (`node --test`) (`.github/workflows/ci.yml`)
 
 ## Implementation
 
-- [mcp-server/server/oauth.js](../../mcp-server/server/oauth.js) — authorization flow, token storage and refresh, client selection
-- [mcp-server/server/oauth-client-registration.js](../../mcp-server/server/oauth-client-registration.js) — registration reuse check
-- [mcp-server/server/index.js](../../mcp-server/server/index.js) — bridge startup and authentication calls
+- [mcp-server/server/oauth.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/oauth.js) — authorization flow, token storage and refresh, client selection
+- [mcp-server/server/oauth-client-registration.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/oauth-client-registration.js) — registration reuse check
+- [mcp-server/server/index.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/index.js) — bridge startup and authentication calls

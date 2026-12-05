@@ -19,8 +19,8 @@ Let MCP clients sign in to the Worker with GitHub App + OAuth 2.1, accept URL-fo
 
 ## Scope
 
-- Every MCP client using the Worker's `/oauth/*`. The main user is the bundled bridge ([Bridge authentication](bridge-oauth.md)).
-- Who may sign in is narrowed further by [Organization-only sign-in](org-membership.md).
+- Every MCP client using the Worker's `/oauth/*`. The main user is the bundled bridge ([Bridge authentication](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/bridge-oauth.md)).
+- Who may sign in is narrowed further by [Organization-only sign-in](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/org-membership.md).
 - The rate limit is per isolate and not consistent across the Workers fleet; a global limit needs a Cloudflare Rate Limiting rule.
 - The library's fetch follows redirects, treats any 2xx as success, does not reject DNS names resolving to special-use addresses, and may cache errors and invalid documents. Loopback redirect URIs match on any port. These are accepted residual differences.
 - If the user approves on a page showing an attacker's host, the code goes there; this page is the defence. Approval is asked on every authorization.
@@ -55,9 +55,9 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/index.ts](../../src/index.ts) — OAuth provider configuration and `/oauth/*` routing
-- [src/oauth.ts](../../src/oauth.ts) — authorize, callback and token handling
-- [src/client-metadata.ts](../../src/client-metadata.ts) — CIMD URL and document checks, the bridge document, fetch deadline
-- [src/consent.ts](../../src/consent.ts) — consent page, signed tokens, cookie
-- [src/rate-limit.ts](../../src/rate-limit.ts) — fetch rate limit
-- [wrangler.toml](../../wrangler.toml) — compatibility flag CIMD requires
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — OAuth provider configuration and `/oauth/*` routing
+- [src/oauth.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/oauth.ts) — authorize, callback and token handling
+- [src/client-metadata.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/client-metadata.ts) — CIMD URL and document checks, the bridge document, fetch deadline
+- [src/consent.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/consent.ts) — consent page, signed tokens, cookie
+- [src/rate-limit.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/rate-limit.ts) — fetch rate limit
+- [wrangler.toml](https://github.com/Liplus-Project/github-rag-mcp/blob/main/wrangler.toml) — compatibility flag CIMD requires

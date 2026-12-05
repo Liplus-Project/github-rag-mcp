@@ -8,7 +8,7 @@
 
 - **R-1 埋め込みの入力** — 埋め込みモデルは `@cf/baai/bge-m3`（1024 次元、cosine）。入力は、issue / PR / release が title と本文、文書と Wiki が path と本文、diff が commit message と file path と patch、コメントと review が投稿者名と本文。1 入力は 8000 文字で切る。
 - **R-2 変更の検出** — issue / PR / release は `sha256(title + "\n\n" + body)`、文書は blob SHA、Wiki は本文の SHA-256 で変化を判定し、変わっていない項目は埋め込みを作り直さない。diff は追記だけで、一度索引した `(commit_sha, file_path)` は作り直さない。
-- **R-3 両索引への書き込み** — 埋め込んだ項目は、同じ vector ID で Vectorize と D1 FTS5 の `search_docs` に書く。FTS5 の振り分け先は、diff が trigram（コード）側、それ以外が自然言語側（[全文索引](sparse-index.ja.md) R-1）。
+- **R-3 両索引への書き込み** — 埋め込んだ項目は、同じ vector ID で Vectorize と D1 FTS5 の `search_docs` に書く。FTS5 の振り分け先は、diff が trigram（コード）側、それ以外が自然言語側（[全文索引](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.ja.md) R-1）。
   - issue / PR / release / コメント: FTS5 の書き込みに失敗しても Vectorize の書き込みは取り消さない。次の再索引で sparse 側をそろえる。
   - 文書と Wiki: FTS5 の書き込みに失敗したら、その項目の書き込み全体を失敗とし、構造化ストアは古い版のままにする。次の取り込みがやり直す。
 - **R-4 メタデータだけの更新** — 本文が同じで state・label・milestone・assignee だけが変わったときは、埋め込みを作らずに dense・sparse 両方のメタデータを互いに独立に書く。両方が成功したときだけ構造化ストアの比較基準を進め、どちらかが失敗したら基準を進めず、次の poll / webhook で再試行させる。Vectorize に vector が無い項目でも sparse 側は更新する。
@@ -19,8 +19,8 @@
 
 ## 適用範囲
 
-- webhook（[Webhook 取り込み](webhook-ingestion.ja.md)）、cron（[定期取り込み](cron-polling.ja.md)、[Wiki 取り込み](wiki-ingestion.ja.md)）、索引の修復（[索引の修復](index-repair.ja.md)）のすべての取り込み経路。
-- Vectorize のメタデータ索引は 1 index に 10 個までで、新しく作った index に R-8 の割り当てを設定する。Vectorize のメタデータ絞り込みはフィールド間の OR を持たないため、label と assignee は検索後の絞り込みで扱う（[検索](hybrid-search.ja.md) R-4）。
+- webhook（[Webhook 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/webhook-ingestion.ja.md)）、cron（[定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md)、[Wiki 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.ja.md)）、索引の修復（[索引の修復](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.ja.md)）のすべての取り込み経路。
+- Vectorize のメタデータ索引は 1 index に 10 個までで、新しく作った index に R-8 の割り当てを設定する。Vectorize のメタデータ絞り込みはフィールド間の OR を持たないため、label と assignee は検索後の絞り込みで扱う（[検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-4）。
 
 ## 合格条件
 
@@ -30,7 +30,7 @@
 - **R-4** — state だけの変更で dense・sparse の両方が書かれ、基準が進む。どちらかの書き込みが失敗すると基準が進まず、次の配信で再び書かれる。vector の無い項目でも sparse 側の state が変わり、基準が進む。
   - 失敗時: 何も変わっていない配信では、どちらの書き込みも起きずに基準だけが進む。
 - **R-5** — 通常の commit は 1 回の呼び出しで済み、どの batch も費用が 60000 以下で、全入力がちょうど 1 回ずつ順序どおりに送られる。本番で拒否された batch の形（18 file・16 file の日本語・44 file）が複数の batch に分かれる。1 batch が拒否されても他の batch の file は索引される。
-- **R-6** — 埋め込みに失敗した項目が次の run で再び処理される（[定期取り込み](cron-polling.ja.md) R-6、R-7、R-11）。
+- **R-6** — 埋め込みに失敗した項目が次の run で再び処理される（[定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) R-6、R-7、R-11）。
 - **R-7** — 同じ入力の ID が一致し、非常に長い入力でも 64 バイト以下で、空白を含む部品の連結が衝突しない。
 - **R-8** — 未（メタデータの割り当て）。
 
@@ -43,18 +43,18 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-3** — `src/pipeline/embed-doc.test.ts` 「reports a doc as failed and leaves its store record alone」、「reports a wiki page as failed and leaves its store record alone」、「writes the store record once the FTS5 row is in」。`src/fts.test.ts` 「routes diff to the trigram (code) tokenizer and everything else to nat」。issue 系の FTS5 失敗時の扱いは未。
 - **R-4** — `src/pipeline/embed-issue.test.ts` 「writes both the dense and the sparse side, then advances the baseline」、「skips both mirrors and still advances the baseline when nothing changed」、「holds the IssueStore baseline when the sparse write fails」、「holds the IssueStore baseline when the dense write fails」、「retries on the next delivery because the baseline is still stale」、「still writes the sparse state and advances the baseline」。
 - **R-5** — `src/pipeline/embedding.test.ts` の planEmbeddingBatches 群と WORKERS_AI_BATCH_CONTEXT_LIMIT 群。`src/pipeline/embed-diff.test.ts` 「still sends an ordinary commit as one call」、「splits a commit of large patches that a file count would have kept in one call」、「splits the 18-file commit shape that an estimated budget let through」、「splits the 16-file Japanese commit that a character budget let through」、「clears the 44-file commit the watermark has been held on」、「keeps each embed call paired with its own slice of files」、「loses only the failing batch when one embed call is rejected」、「skips files with no patch and reports them separately」。
-- **R-6** — [定期取り込み](cron-polling.ja.md) R-6、R-7、R-11 のテスト。
+- **R-6** — [定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) R-6、R-7、R-11 のテスト。
 - **R-7** — `src/pipeline/vector-id.test.ts` 全件（「is deterministic — same inputs produce the same ID」ほか）。
 - **R-8** — 未。
 
 ## 実現
 
-- [src/pipeline/embedding.ts](../../src/pipeline/embedding.ts) — 埋め込みの呼び出しと batch 分け
-- [src/pipeline/hash.ts](../../src/pipeline/hash.ts) — 変更検出の hash と入力の組み立て
-- [src/pipeline/vector-id.ts](../../src/pipeline/vector-id.ts) — vector ID
-- [src/pipeline/embed-issue.ts](../../src/pipeline/embed-issue.ts) — issue / PR
-- [src/pipeline/embed-release.ts](../../src/pipeline/embed-release.ts) — release
-- [src/pipeline/embed-comment.ts](../../src/pipeline/embed-comment.ts) — コメントと review
-- [src/pipeline/embed-doc.ts](../../src/pipeline/embed-doc.ts) — 文書と Wiki
-- [src/pipeline/embed-diff.ts](../../src/pipeline/embed-diff.ts) — diff
-- [src/fts.ts](../../src/fts.ts) — FTS5 への書き込み
+- [src/pipeline/embedding.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embedding.ts) — 埋め込みの呼び出しと batch 分け
+- [src/pipeline/hash.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/hash.ts) — 変更検出の hash と入力の組み立て
+- [src/pipeline/vector-id.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/vector-id.ts) — vector ID
+- [src/pipeline/embed-issue.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-issue.ts) — issue / PR
+- [src/pipeline/embed-release.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-release.ts) — release
+- [src/pipeline/embed-comment.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-comment.ts) — コメントと review
+- [src/pipeline/embed-doc.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-doc.ts) — 文書と Wiki
+- [src/pipeline/embed-diff.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-diff.ts) — diff
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — FTS5 への書き込み

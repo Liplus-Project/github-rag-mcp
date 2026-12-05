@@ -6,7 +6,7 @@ webhook の取りこぼし、新しく追加した repository の履歴、一時
 
 ## 要求
 
-- **R-1 実行の割り当て** — 毎時 4 つの cron で面を分けて実行する。`0 * * * *` は issue / PR・release・文書、`15 * * * *` はコメント、`30 * * * *` は commit diff、`45 * * * *` は Wiki（[Wiki 取り込み](wiki-ingestion.ja.md)）。どの cron も `POLL_REPOS` の全 repository を対象にする。知らない cron 式では何もせず、ログに残す。
+- **R-1 実行の割り当て** — 毎時 4 つの cron で面を分けて実行する。`0 * * * *` は issue / PR・release・文書、`15 * * * *` はコメント、`30 * * * *` は commit diff、`45 * * * *` は Wiki（[Wiki 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.ja.md)）。どの cron も `POLL_REPOS` の全 repository を対象にする。知らない cron 式では何もせず、ログに残す。
 - **R-2 run 予算** — 1 回の呼び出しは予算を 1 つ持ち、歩く全 repository・全面で共有する。上限は Workers Free の値で、外向き request（GitHub・Workers AI・App トークン取得。redirect は 1 回ごとに数える）50、内部呼び出し（Durable Object・Vectorize・D1）1,000、D1 query 50（`batch()` は 1）。仕事の単位（issue・release・文書・コメント・commit・Wiki ページ・削除の各 1 件）は、最悪の費用が残り（小さな予備を除く）に収まるときだけ始める。プラットフォームに request を拒否されたら、その run ではそれ以上何も始めない。
 - **R-3 先送りは状態を進めない** — 予算で先送りした仕事は watermark・ETag・cursor を進めない。予算に収まらない repository には呼び出し自体を行わず、状態も書かない。
 - **R-4 順序の交代** — どの cron も `POLL_REPOS` を、1 時間ごとに開始位置を 1 つずらして歩く。N 個の repository はそれぞれ N 時間に 1 度先頭になる。ずらし幅は cron の予定時刻から決め、何も保存しない。
@@ -22,9 +22,9 @@ webhook の取りこぼし、新しく追加した repository の履歴、一時
 
 ## 適用範囲
 
-- `POLL_REPOS` に repository を並べ、Worker の GitHub 読み取り用 credential（[Worker の GitHub 読み取り](worker-github-access.ja.md)）を設定したデプロイ。
+- `POLL_REPOS` に repository を並べ、Worker の GitHub 読み取り用 credential（[Worker の GitHub 読み取り](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.ja.md)）を設定したデプロイ。
 - 予算の値は Workers Free のもの。プランを変えたときは上限の定数を変える。
-- 恒久的に失敗し続ける項目は watermark を止める。止まった位置はログに出し、索引の修復（[索引の修復](index-repair.ja.md)）で越える。
+- 恒久的に失敗し続ける項目は watermark を止める。止まった位置はログに出し、索引の修復（[索引の修復](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.ja.md)）で越える。
 
 ## 合格条件
 
@@ -63,7 +63,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/poller.ts](../../src/poller.ts) — cron 式ごとの振り分け、各面の取り込み、watermark と ETag の扱い、順序の交代
-- [src/run-budget.ts](../../src/run-budget.ts) — run 予算と上限値
-- [src/store.ts](../../src/store.ts) — watermark と記録の保存
-- [wrangler.toml](../../wrangler.toml) — cron の設定
+- [src/poller.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/poller.ts) — cron 式ごとの振り分け、各面の取り込み、watermark と ETag の扱い、順序の交代
+- [src/run-budget.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/run-budget.ts) — run 予算と上限値
+- [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — watermark と記録の保存
+- [wrangler.toml](https://github.com/Liplus-Project/github-rag-mcp/blob/main/wrangler.toml) — cron の設定

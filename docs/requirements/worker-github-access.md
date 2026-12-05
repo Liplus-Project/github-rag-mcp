@@ -10,8 +10,8 @@ Run the Worker's own GitHub reads (cron, push webhook, admin endpoints) on a tok
 - **R-2 Without a key** — With no key registered, reads use `GITHUB_TOKEN` and no token request is made.
 - **R-3 When no token can be obtained** — With a key registered but no token obtainable (an empty or unreadable key, or a missing ID, included), the error is logged and the read fails. There is no fallback to `GITHUB_TOKEN`. Cron ends without advancing any repository; push webhooks and admin calls fail per read. With no read credential at all, cron also ends without doing anything.
 - **R-4 Reuse** — The token lives only in isolate memory and is reused until five minutes before it expires. A changed key or App is not served the old token. After a failure, the next read asks again. It is never written to KV, D1, the Durable Object, logs or responses.
-- **R-5 Budget accounting** — Token requests count as outbound requests in the run budget ([Scheduled ingestion](cron-polling.md) R-2). At most one successful request per invocation. A token served from cache is not counted.
-- **R-6 Paths left out** — The Wiki cron does not read the GitHub API and asks for no token. MCP tool reads of GitHub stay on the signed-in user's OAuth token. Admin endpoint authentication stays an exact match on the `GITHUB_TOKEN` header ([Index repair](index-repair.md) R-1).
+- **R-5 Budget accounting** — Token requests count as outbound requests in the run budget ([Scheduled ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.md) R-2). At most one successful request per invocation. A token served from cache is not counted.
+- **R-6 Paths left out** — The Wiki cron does not read the GitHub API and asks for no token. MCP tool reads of GitHub stay on the signed-in user's OAuth token. Admin endpoint authentication stays an exact match on the `GITHUB_TOKEN` header ([Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md) R-1).
 
 ## Scope
 
@@ -40,7 +40,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`). In test names, `%s` ex
 
 ## Implementation
 
-- [src/github-app-auth.ts](../../src/github-app-auth.ts) — JWT signing, token acquisition and reuse
-- [src/run-budget.ts](../../src/run-budget.ts) — counting token requests
-- [src/poller.ts](../../src/poller.ts) — cron reads
-- [src/webhook.ts](../../src/webhook.ts) — push webhook reads
+- [src/github-app-auth.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/github-app-auth.ts) — JWT signing, token acquisition and reuse
+- [src/run-budget.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/run-budget.ts) — counting token requests
+- [src/poller.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/poller.ts) — cron reads
+- [src/webhook.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/webhook.ts) — push webhook reads

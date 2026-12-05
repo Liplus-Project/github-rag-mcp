@@ -14,11 +14,11 @@ Let an operator or AI measure, per repository, the index gaps, stale rows and pr
 - **R-6 Re-indexing from scratch** — `POST /admin/reset-hashes` clears the repository's issue / release body hashes, doc records and watermarks, and removes its FTS5 rows; the next cron re-embeds everything.
 - **R-7 Repairing source identities** — `POST /admin/backfill-source-identities` fills in comment / review identities on index rows from the event IDs already in the structured store, in bounded pages, with no GitHub re-fetch or embedding. On failure the cursor does not move.
 
-Admin endpoints for other surfaces are on their own pages: `/admin/backfill-wiki` ([Wiki ingestion](wiki-ingestion.md)), `/admin/backfill-fts-segments` ([Full-text index](sparse-index.md)), `/admin/backfill-edges` ([Relationship graph](graph-expansion.md)), `/admin/backfill-doc-sparse` and `/admin/doc-sparse-stats` ([Document full text and matched context](document-full-text.md)).
+Admin endpoints for other surfaces are on their own pages: `/admin/backfill-wiki` ([Wiki ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.md)), `/admin/backfill-fts-segments` ([Full-text index](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.md)), `/admin/backfill-edges` ([Relationship graph](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.md)), `/admin/backfill-doc-sparse` and `/admin/doc-sparse-stats` ([Document full text and matched context](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.md)).
 
 ## Scope
 
-- Deployments with `GITHUB_TOKEN` set as a Worker secret. GitHub reads use the token of [Worker GitHub access](worker-github-access.md).
+- Deployments with `GITHUB_TOKEN` set as a Worker secret. GitHub reads use the token of [Worker GitHub access](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.md).
 - Called by people or AI, not by cron. On a permanently failing number the `cursor` does not move, so the caller steps over it by passing a `cursor`.
 
 ## Pass conditions
@@ -45,10 +45,10 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/index.ts](../../src/index.ts) — admin endpoint authentication and routing
-- [src/backfill-issue-index.ts](../../src/backfill-issue-index.ts) — ingesting missing issues / PRs
-- [src/backfill-issue-state.ts](../../src/backfill-issue-state.ts) — state repair
-- [src/purge-legacy.ts](../../src/purge-legacy.ts) — pre-migration vector purge
-- [src/pipeline/legacy-vector-id.ts](../../src/pipeline/legacy-vector-id.ts) — old-format vector IDs
-- [src/backfill-source-identities.ts](../../src/backfill-source-identities.ts) — source identity repair
-- [src/store.ts](../../src/store.ts) — clearing watermarks and hashes
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — admin endpoint authentication and routing
+- [src/backfill-issue-index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-issue-index.ts) — ingesting missing issues / PRs
+- [src/backfill-issue-state.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-issue-state.ts) — state repair
+- [src/purge-legacy.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/purge-legacy.ts) — pre-migration vector purge
+- [src/pipeline/legacy-vector-id.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/legacy-vector-id.ts) — old-format vector IDs
+- [src/backfill-source-identities.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-source-identities.ts) — source identity repair
+- [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — clearing watermarks and hashes

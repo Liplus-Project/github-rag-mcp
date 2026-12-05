@@ -7,14 +7,14 @@ Allow only active members of one GitHub organization to sign in to the Worker an
 ## Requirements
 
 - **R-1 Organization** — The organization is `LOGIN_ORG` in `[vars]`, or `Liplus-Project` when unset or empty. The decision is membership itself; no list of account names is kept.
-- **R-2 Query** — Ask `GET /orgs/{org}/memberships/{login}` with the Worker's GitHub read token ([Worker GitHub access](worker-github-access.md)), not the user's token. Only `state: "active"` with a numeric user ID equal to the signed-in user counts as a member.
+- **R-2 Query** — Ask `GET /orgs/{org}/memberships/{login}` with the Worker's GitHub read token ([Worker GitHub access](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.md)), not the user's token. Only `state: "active"` with a numeric user ID equal to the signed-in user counts as a member.
 - **R-3 At sign-in** — Ask at `/oauth/callback`, after reading the GitHub user and before creating the grant. A refusal returns to the client's redirect URI without a code: `error=access_denied` for non-members and pending invitations, `error=temporarily_unavailable` when membership cannot be confirmed, both with the client's `state`. The GitHub token obtained is not stored.
 - **R-4 At refresh** — Ask on every `refresh_token` grant, before changing the grant. A non-member gets `400 invalid_grant`, an unconfirmed check `503 server_error`. Neither rotates the refresh token, so a user who becomes a member again can refresh with the same token. Grants issued before this check are judged from their next refresh. A registered client's refresh is judged the same way.
 - **R-5 Refuse when unsure** — `404`, `state: "pending"`, a different user ID and a login GitHub does not accept are refused as non-members. Any other status, a network error, an unreadable body, no read credential, no obtainable installation token, or a `LOGIN_ORG` that is not a valid organization name are refused as unconfirmed, and the cause is logged.
 
 ## Scope
 
-- Every sign-in and refresh through the Worker's OAuth authorization ([Worker OAuth authorization](oauth-authorization.md)).
+- Every sign-in and refresh through the Worker's OAuth authorization ([Worker OAuth authorization](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/oauth-authorization.md)).
 - Asking with an installation token needs the App's organization permission Members: read. Asking with `GITHUB_TOKEN` needs its owner to be an organization member and the token to be able to read organization membership.
 - MCP calls on an already issued access token are not re-judged until the next refresh (the access token lives one hour). A user who changed their login is refused until they sign in again.
 
@@ -38,5 +38,5 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/org-membership.ts](../../src/org-membership.ts) — organization resolution and membership check
-- [src/oauth.ts](../../src/oauth.ts) — the check at sign-in and at refresh
+- [src/org-membership.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/org-membership.ts) — organization resolution and membership check
+- [src/oauth.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/oauth.ts) — the check at sign-in and at refresh

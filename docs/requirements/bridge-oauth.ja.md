@@ -6,7 +6,7 @@
 
 ## 要求
 
-- **R-1 client の選び方** — Worker のメタデータが `client_id_metadata_document_supported: true` を示し、`issuer` が https なら、ブラウザーを開く前にその認可要求を redirect を追わずに 1 回送る。`302` が返れば Worker の文書（[Worker の OAuth 認可](oauth-authorization.ja.md) R-2）を `client_id` に使う。それ以外の応答やエラー、広告の無いサーバーでは、Dynamic Client Registration と `oauth-client.json` に戻る。文書を使っても `oauth-client.json` は書き換えない。
+- **R-1 client の選び方** — Worker のメタデータが `client_id_metadata_document_supported: true` を示し、`issuer` が https なら、ブラウザーを開く前にその認可要求を redirect を追わずに 1 回送る。`302` が返れば Worker の文書（[Worker の OAuth 認可](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/oauth-authorization.ja.md) R-2）を `client_id` に使う。それ以外の応答やエラー、広告の無いサーバーでは、Dynamic Client Registration と `oauth-client.json` に戻る。文書を使っても `oauth-client.json` は書き換えない。
 - **R-2 登録の再利用** — キャッシュした登録は、その redirect URI の集合が今回の flow で要る localhost の callback URI をすべて含むときだけ再利用する。含まない、または形が壊れているときは、認可の前に登録を置き換える。
 - **R-3 共有の token ファイル** — credential を取得するたびに共有の token ファイルを読み、別のプロセスが保存した更新を取り込む。有効な既存の credential はブラウザーを開かずに使う。token と登録は、完成したファイルで原子的に置き換える。
 - **R-4 無効な token を使い直さない** — 401 か refresh の失敗で無効と分かった token を、メモリからもディスクからも使い直さない。401 は、送った bearer を無効にした上で黙って refresh を試みる。refresh が同じ無効な token を返したときも使わない。それより新しい token は拒否しない。refresh の失敗中や request 中に別のプロセスが保存した token は、上書きせずに使う。
@@ -43,6 +43,6 @@ CI テストは `mcp-server/` の `npm test`（`node --test`）で実行する�
 
 ## 実現
 
-- [mcp-server/server/oauth.js](../../mcp-server/server/oauth.js) — 認可の flow、token の保存と refresh、client の選び方
-- [mcp-server/server/oauth-client-registration.js](../../mcp-server/server/oauth-client-registration.js) — 登録の再利用の判定
-- [mcp-server/server/index.js](../../mcp-server/server/index.js) — ブリッジの起動と認証の呼び出し
+- [mcp-server/server/oauth.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/oauth.js) — 認可の flow、token の保存と refresh、client の選び方
+- [mcp-server/server/oauth-client-registration.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/oauth-client-registration.js) — 登録の再利用の判定
+- [mcp-server/server/index.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/index.js) — ブリッジの起動と認証の呼び出し

@@ -18,7 +18,7 @@
 
 ## 適用範囲
 
-- search mode と時系列スキャンの結果（[検索](hybrid-search.ja.md) R-5、[時系列スキャン](activity-scan.ja.md)）。関係グラフの軸（`graph_results`）は別の配列で、ここでは集約しない。
+- search mode と時系列スキャンの結果（[検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-5、[時系列スキャン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/activity-scan.ja.md)）。関係グラフの軸（`graph_results`）は別の配列で、ここでは集約しない。
 - 他 repository への同じファイルの複製は同じ実体とみなさない（内容の同一性を索引が持たないため）。
 
 ## 合格条件
@@ -41,5 +41,5 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/aggregate.ts](../../src/aggregate.ts) — 実体の key、集約、新旧の印
-- [src/mcp.ts](../../src/mcp.ts) — 結果への `same_entity` と `recency` の付与
+- [src/aggregate.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/aggregate.ts) — 実体の key、集約、新旧の印
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — 結果への `same_entity` と `recency` の付与

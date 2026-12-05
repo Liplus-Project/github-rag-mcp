@@ -34,6 +34,6 @@ CI runs `node --test scripts/sync-release-version.test.mjs` (`.github/workflows/
 
 ## Implementation
 
-- [scripts/sync-release-version.mjs](../../scripts/sync-release-version.mjs) — version validation and synchronisation
-- [.github/workflows/cd.yml](../../.github/workflows/cd.yml) — packaging and publish jobs
-- [mcp-server/package.json](../../mcp-server/package.json), [mcp-server/manifest.json](../../mcp-server/manifest.json), [mcp-server/server.json](../../mcp-server/server.json) — synchronised metadata
+- [scripts/sync-release-version.mjs](https://github.com/Liplus-Project/github-rag-mcp/blob/main/scripts/sync-release-version.mjs) — version validation and synchronisation
+- [.github/workflows/cd.yml](https://github.com/Liplus-Project/github-rag-mcp/blob/main/.github/workflows/cd.yml) — packaging and publish jobs
+- [mcp-server/package.json](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/package.json), [mcp-server/manifest.json](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/manifest.json), [mcp-server/server.json](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server.json) — synchronised metadata

@@ -18,7 +18,7 @@ Keep a file's doc and its diffs, or an issue / PR and its comments, from competi
 
 ## Scope
 
-- Search-mode and activity-scan results ([Search](hybrid-search.md) R-5, [Activity scan](activity-scan.md)). The relationship axis (`graph_results`) is a separate array and is not aggregated here.
+- Search-mode and activity-scan results ([Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-5, [Activity scan](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/activity-scan.md)). The relationship axis (`graph_results`) is a separate array and is not aggregated here.
 - Copies of the same file in other repositories are not treated as one entity, since the index holds no content identity.
 
 ## Pass conditions
@@ -41,5 +41,5 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/aggregate.ts](../../src/aggregate.ts) — entity keys, folding, recency marking
-- [src/mcp.ts](../../src/mcp.ts) — attaching `same_entity` and `recency` to results
+- [src/aggregate.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/aggregate.ts) — entity keys, folding, recency marking
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — attaching `same_entity` and `recency` to results

@@ -4,7 +4,7 @@
 
 Let the agent read back its search history, record which sources it selected, checked and used, strengthen only the relationship paths that actually helped, and reverse a strengthening later found to be wrong — without changing keyword ranking.
 
-The detailed contract (bounds, IDs and versions, idempotency, errors, migration) is in [Private search feedback memory](../2-feedback-memory.md).
+The detailed contract (bounds, IDs and versions, idempotency, errors, migration) is in [Private search feedback memory](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/2-feedback-memory.md).
 
 ## Requirements
 
@@ -21,8 +21,8 @@ The detailed contract (bounds, IDs and versions, idempotency, errors, migration)
 
 ## Scope
 
-- MCP calls by signed-in users ([MCP surface](mcp-surface.md), [Organization-only sign-in](org-membership.md)).
-- Strengthening works only on the edges of the [Relationship graph](graph-expansion.md).
+- MCP calls by signed-in users ([MCP surface](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/mcp-surface.md), [Organization-only sign-in](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/org-membership.md)).
+- Strengthening works only on the edges of the [Relationship graph](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.md).
 - Records are stored in the Durable Object's SQLite and are not deleted automatically.
 
 ## Pass conditions
@@ -55,7 +55,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/memory.ts](../../src/memory.ts) — storage of traces, stages, activation, strengthening and reversal
-- [src/memory-api.ts](../../src/memory-api.ts) — source identity from search results and path verification
-- [src/memory-contract.ts](../../src/memory-contract.ts) — tool contracts
-- [src/mcp.ts](../../src/mcp.ts) — tool registration and `use_memory`
+- [src/memory.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory.ts) — storage of traces, stages, activation, strengthening and reversal
+- [src/memory-api.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory-api.ts) — source identity from search results and path verification
+- [src/memory-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory-contract.ts) — tool contracts
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — tool registration and `use_memory`

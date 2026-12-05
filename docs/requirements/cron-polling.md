@@ -6,7 +6,7 @@ Make the index converge on GitHub state after missed webhooks, for newly added r
 
 ## Requirements
 
-- **R-1 Schedule** — Four hourly crons split the surfaces: `0 * * * *` issues / PRs, releases and docs; `15 * * * *` comments; `30 * * * *` commit diffs; `45 * * * *` the Wiki ([Wiki ingestion](wiki-ingestion.md)). Every cron covers every repository in `POLL_REPOS`. An unknown cron expression does nothing and is logged.
+- **R-1 Schedule** — Four hourly crons split the surfaces: `0 * * * *` issues / PRs, releases and docs; `15 * * * *` comments; `30 * * * *` commit diffs; `45 * * * *` the Wiki ([Wiki ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.md)). Every cron covers every repository in `POLL_REPOS`. An unknown cron expression does nothing and is logged.
 - **R-2 Run budget** — One invocation holds one budget, shared across every repository and surface it walks. The limits are Workers Free's: 50 outbound requests (GitHub, Workers AI, App token requests; each redirect counts), 1,000 internal calls (Durable Object, Vectorize, D1), and 50 D1 queries (a `batch()` counts as one). A unit of work (one issue, release, doc, comment, commit, Wiki page or deletion) starts only when its worst-case cost fits what remains (minus a small reserve). Once the platform rejects a request, nothing further starts in that run.
 - **R-3 Deferral does not advance state** — Work the budget deferred does not advance any watermark, ETag or cursor. A repository the budget cannot fund is not called at all, and no state is written for it.
 - **R-4 Rotating order** — Every cron walks `POLL_REPOS` starting one position later each hour, so each of N repositories leads once every N hours. The offset is derived from the cron's scheduled time; nothing is stored.
@@ -22,9 +22,9 @@ Make the index converge on GitHub state after missed webhooks, for newly added r
 
 ## Scope
 
-- Deployments with repositories listed in `POLL_REPOS` and a Worker GitHub read credential ([Worker GitHub access](worker-github-access.md)).
+- Deployments with repositories listed in `POLL_REPOS` and a Worker GitHub read credential ([Worker GitHub access](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.md)).
 - The budget values are Workers Free's; a plan change is made by changing the limit constants.
-- An item that fails permanently holds its watermark. The position is logged and can be stepped over with [Index repair](index-repair.md).
+- An item that fails permanently holds its watermark. The position is logged and can be stepped over with [Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md).
 
 ## Pass conditions
 
@@ -63,7 +63,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/poller.ts](../../src/poller.ts) — dispatch by cron expression, per-surface ingestion, watermark and ETag handling, rotation
-- [src/run-budget.ts](../../src/run-budget.ts) — run budget and limit values
-- [src/store.ts](../../src/store.ts) — watermark and record storage
-- [wrangler.toml](../../wrangler.toml) — cron triggers
+- [src/poller.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/poller.ts) — dispatch by cron expression, per-surface ingestion, watermark and ETag handling, rotation
+- [src/run-budget.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/run-budget.ts) — run budget and limit values
+- [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — watermark and record storage
+- [wrangler.toml](https://github.com/Liplus-Project/github-rag-mcp/blob/main/wrangler.toml) — cron triggers

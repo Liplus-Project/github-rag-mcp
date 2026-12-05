@@ -6,11 +6,11 @@
 
 ## 要求
 
-- **R-1 モードの選び方** — `search` は 1 つのツールで 3 つのモードを持つ。`vector_ids` があれば本文の取得（[本文の取得](content-fetch.ja.md)）、`query` が空か省略なら時系列スキャン（[時系列スキャン](activity-scan.ja.md)）、それ以外が search mode。
-- **R-2 候補の取得** — クエリを埋め込み、Vectorize（dense）と D1 FTS5（sparse、[全文索引](sparse-index.ja.md)）を並列に引く。repo・state・種類・milestone・文書の `path_prefix` は両側で検索前に絞る。内部の取得件数は `top_k × 5`（最大 50）。`top_k` は既定 10、最大 50。
+- **R-1 モードの選び方** — `search` は 1 つのツールで 3 つのモードを持つ。`vector_ids` があれば本文の取得（[本文の取得](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/content-fetch.ja.md)）、`query` が空か省略なら時系列スキャン（[時系列スキャン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/activity-scan.ja.md)）、それ以外が search mode。
+- **R-2 候補の取得** — クエリを埋め込み、Vectorize（dense）と D1 FTS5（sparse、[全文索引](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.ja.md)）を並列に引く。repo・state・種類・milestone・文書の `path_prefix` は両側で検索前に絞る。内部の取得件数は `top_k × 5`（最大 50）。`top_k` は既定 10、最大 50。
 - **R-3 融合** — 両方の順位を Reciprocal Rank Fusion で合成する。`score = Σ 1 / (60 + rank)`（rank は 1 始まり、片方にしか無い候補はその片方だけの寄与）で、score の降順に並べる。
 - **R-4 後からの絞り込み** — `labels`（すべて含む）と `assignee` は融合後の候補に適用する。
-- **R-5 再順位付けと集約** — 既定では絞り込み後の候補を cross-encoder で並べ直し（[再順位付け](rerank.ja.md)）、同じ実体の行を 1 件にまとめ（[同一実体の集約](entity-aggregation.ja.md)）、実体の数で `top_k` 件に切って返す。
+- **R-5 再順位付けと集約** — 既定では絞り込み後の候補を cross-encoder で並べ直し（[再順位付け](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.ja.md)）、同じ実体の行を 1 件にまとめ（[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md)）、実体の数で `top_k` 件に切って返す。
 - **R-6 融合の切り替え** — `fusion` は `rrf`（省略時）、`dense_only`、`sparse_only`。入力 schema は既定値を宣言せず、省略と明示の `rrf` を区別できるようにする。
 - **R-7 literal クエリの案内** — `fusion` を省略し、前後の空白を除いたクエリが literal トークン 1 つ（`#` と ASCII 数字、ASCII 数字だけ、数字を 1 文字以上含む 7〜40 文字の 16 進）のとき、応答に `hint: { reason: "literal_query", suggest: { fusion: "sparse_only" }, message }` を付ける。`hint` 以外の応答は `fusion: "rrf"` を明示した呼び出しと同じにする。`fusion` を明示した呼び出し、自然文、スキャン、本文の取得には付けない。
 - **R-8 返す値** — 各結果は repository・種類・state・label・milestone・assignee・URL・融合 score・`vector_id` と、`dense_score`・`sparse_score`・`dense_rank`・`sparse_rank`・`rerank_score` を持つ。応答の上位には `fusion`、`dense_candidates`、`sparse_candidates`、`rerank_requested`、`rerank_applied`、`filters_unmatched` を持つ。
@@ -19,7 +19,7 @@
 
 ## 適用範囲
 
-- サインイン済みの利用者が、ブリッジ経由で呼ぶ `search`（[MCP 提供面](mcp-surface.ja.md)）。
+- サインイン済みの利用者が、ブリッジ経由で呼ぶ `search`（[MCP 提供面](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/mcp-surface.ja.md)）。
 - 返るのは索引済みの状態で、GitHub の最新状態ではない。linked PR・branch・CI・sub-issue などの最新の集約が必要なときは、`gh` や webhook 側で補う。
 
 ## 合格条件
@@ -44,7 +44,7 @@ CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実�
 - **R-2** — `src/fts.workers.test.ts` 「filters by repo」、「filters by type within a repo」、「pre-filters doc candidates by repository-relative path prefix」（sparse 側）。dense 側の絞り込みは未。
 - **R-3** — `src/fts.test.ts` の reciprocalRankFusion 群（「pins the RRF formula score = sum 1/(k+rank), default k=60」ほか）。
 - **R-4** — 未。
-- **R-5** — [再順位付け](rerank.ja.md)、[同一実体の集約](entity-aggregation.ja.md) のテスト。
+- **R-5** — [再順位付け](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.ja.md)、[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) のテスト。
 - **R-6** — `mcp-server/test/search-tool-schema.test.js` 「fusion guidance names sparse_only for exact strings and the literal-query hint」（説明文）。切り替えの動作は未。
 - **R-7** — `src/literal-query.test.ts` の isLiteralQuery 群と literalQueryHint 群。`src/literal-query.workers.test.ts` 「adds the hint to a default call and leaves the response otherwise equal to explicit rrf」、「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」。
 - **R-8** — `src/mcp-stateless-contract.test.ts` 「publishes the full search schema over the modern wire」。
@@ -53,8 +53,8 @@ CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実�
 
 ## 実現
 
-- [src/mcp.ts](../../src/mcp.ts) — `search` の処理の流れ
-- [src/search-contract.ts](../../src/search-contract.ts) — 入出力の契約
-- [src/fts.ts](../../src/fts.ts) — sparse の検索、RRF、絞り込みの不成立の判定
-- [src/literal-query.ts](../../src/literal-query.ts) — literal クエリの判定
-- [src/path-prefix.ts](../../src/path-prefix.ts) — 文書の path prefix
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — `search` の処理の流れ
+- [src/search-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/search-contract.ts) — 入出力の契約
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — sparse の検索、RRF、絞り込みの不成立の判定
+- [src/literal-query.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/literal-query.ts) — literal クエリの判定
+- [src/path-prefix.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/path-prefix.ts) — 文書の path prefix

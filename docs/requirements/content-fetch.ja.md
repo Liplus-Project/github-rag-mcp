@@ -43,5 +43,5 @@ CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実�
 
 ## 実現
 
-- [src/fetch.ts](../../src/fetch.ts) — 保存済み本文の取得と行の組み立て
-- [src/mcp.ts](../../src/mcp.ts) — fetch mode の切り替えと `include_content`
+- [src/fetch.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fetch.ts) — 保存済み本文の取得と行の組み立て
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — fetch mode の切り替えと `include_content`

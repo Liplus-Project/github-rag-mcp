@@ -4,7 +4,7 @@
 
 取り込み上限（8000 文字）より後ろにある文書・Wiki の記述も語の一致で見つけられるようにし、一致した箇所の原文を検証済みの抜粋として返す。既定の検索と取り込みは変えない。
 
-契約の詳細は [Doc/wiki 全文 sparse source 基盤](../6-full-sparse-sources.ja.md) と [文書の一致コンテキスト](../7-matched-context.ja.md) に定める。
+契約の詳細は [Doc/wiki 全文 sparse source 基盤](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/6-full-sparse-sources.ja.md) と [文書の一致コンテキスト](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md) に定める。
 
 ## 要求
 
@@ -49,8 +49,8 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/doc-sparse.ts](../../src/doc-sparse.ts) — 全文の組み立てと上限
-- [src/backfill-doc-sparse.ts](../../src/backfill-doc-sparse.ts) — operator 経路
-- [src/matched-context.ts](../../src/matched-context.ts) — 一致の検索と抜粋の検証
-- [src/fts.ts](../../src/fts.ts) — 全文と先頭の FTS の検索
-- [migrations/0009_doc_sparse_sources.sql](../../migrations/0009_doc_sparse_sources.sql) — 全文の表
+- [src/doc-sparse.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/doc-sparse.ts) — 全文の組み立てと上限
+- [src/backfill-doc-sparse.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-doc-sparse.ts) — operator 経路
+- [src/matched-context.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/matched-context.ts) — 一致の検索と抜粋の検証
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — 全文と先頭の FTS の検索
+- [migrations/0009_doc_sparse_sources.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0009_doc_sparse_sources.sql) — 全文の表

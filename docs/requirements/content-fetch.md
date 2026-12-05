@@ -43,5 +43,5 @@ CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/
 
 ## Implementation
 
-- [src/fetch.ts](../../src/fetch.ts) — stored-content fetch and row assembly
-- [src/mcp.ts](../../src/mcp.ts) — fetch-mode switch and `include_content`
+- [src/fetch.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fetch.ts) — stored-content fetch and row assembly
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — fetch-mode switch and `include_content`

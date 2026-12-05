@@ -12,11 +12,11 @@ Read "what changed in this period" in time order without a query, reaching old p
 - **R-4 Doc path prefix** — `path_prefix` with `type: "doc"` is pushed into the store query, and returned rows are also checked by prefix match. However many newer docs lie outside the prefix, rows inside it are returned.
 - **R-5 Truncation report** — The top level carries `truncated`, `true` when a surface read up to its cap or the gathered rows exceed `top_k`. The caller can walk back by using the oldest returned time as the next `until`.
 - **R-6 Unmatched repository** — Only when there are zero candidates and every source completed, the time, type and path conditions are dropped and every structured-store surface is checked for rows of `repo`. If none has any, `repo` is listed in `filters_unmatched`. A repository present only outside the window or under another type gets `[]`. A failed check or invalid response lists nothing. The scan does not judge `path_prefix` mismatches.
-- **R-7 Entity aggregation** — After time ordering and before the count cut, rows of the same entity are folded ([Entity aggregation](entity-aggregation.md)).
+- **R-7 Entity aggregation** — After time ordering and before the count cut, rows of the same entity are folded ([Entity aggregation](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.md)).
 
 ## Scope
 
-- `search` called without `query`. `vector_ids`, when present, take precedence ([Content fetch](content-fetch.md)).
+- `search` called without `query`. `vector_ids`, when present, take precedence ([Content fetch](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/content-fetch.md)).
 - Rows are read from the structured store and carry no `vector_id`.
 
 ## Pass conditions
@@ -27,7 +27,7 @@ Read "what changed in this period" in time order without a query, reaching old p
 - **R-4** — Docs inside the prefix are returned even when newer docs outside it would fill the cap.
 - **R-5** — `truncated: true` when the store cap ended the read or the gathered set is longer than one page; `false` for an empty window. Walking back by the oldest returned time reaches every row page by page.
 - **R-6** — A nonexistent full slug and a short repository name give `["repo"]`; an empty window on an existing repository gives `[]`. A repository present on any single surface gives `[]`. When one source is unavailable, no mismatch is asserted. No check runs when candidates exist, when there is no `repo`, or when the reads did not complete.
-- **R-7** — As in the pass conditions of [Entity aggregation](entity-aggregation.md).
+- **R-7** — As in the pass conditions of [Entity aggregation](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.md).
 
 ## Verification
 
@@ -39,10 +39,10 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 - **R-4** — `src/scan.workers.test.ts` "pushes the prefix below the recency cap instead of starving matching docs".
 - **R-5** — `src/scan.workers.test.ts` "flags truncated when the store cap ends the read", "flags truncated when the merged set is longer than the page", "reports an empty window as not truncated", "walks backwards page by page using the oldest row returned".
 - **R-6** — `src/scan.workers.test.ts` "distinguishes a missing full slug and a short repo name from an empty window", "includes repo present only in %s", "does not turn an unavailable structured source into absence". `src/scan.test.ts` "skips probe without repo and when candidates exist", "does not probe incomplete candidate reads", "reports only an explicit successful absence result". `src/mcp-stateless-contract.test.ts` "serializes scan filters_unmatched on zero-result responses".
-- **R-7** — The tests of [Entity aggregation](entity-aggregation.md).
+- **R-7** — The tests of [Entity aggregation](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.md).
 
 ## Implementation
 
-- [src/scan.ts](../../src/scan.ts) — scan gathering, default window, repository check
-- [src/store.ts](../../src/store.ts) — per-surface time windows
-- [src/mcp.ts](../../src/mcp.ts) — mode switching and response
+- [src/scan.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/scan.ts) — scan gathering, default window, repository check
+- [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — per-surface time windows
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — mode switching and response

@@ -39,11 +39,11 @@ CI runs the root `npm test` (vitest for everything except `*.workers.test.ts`, w
 
 ## Implementation
 
-- [src/mcp.ts](../../src/mcp.ts) — MCP server and tool registration
-- [src/index.ts](../../src/index.ts) — `/mcp` routing
-- [src/search-contract.ts](../../src/search-contract.ts) — `search` input/output contract
-- [src/memory-contract.ts](../../src/memory-contract.ts) — feedback memory tool contracts
-- [scripts/generate-tool-contracts.mjs](../../scripts/generate-tool-contracts.mjs) — generation of the shipped JSON
-- [scripts/check-schema-drift.mjs](../../scripts/check-schema-drift.mjs) — contract equality check
-- [mcp-server/server/remote-client.js](../../mcp-server/server/remote-client.js) — bridge-to-Worker connection
-- [mcp-server/server/tools.js](../../mcp-server/server/tools.js) — bridge tool list
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — MCP server and tool registration
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/mcp` routing
+- [src/search-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/search-contract.ts) — `search` input/output contract
+- [src/memory-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory-contract.ts) — feedback memory tool contracts
+- [scripts/generate-tool-contracts.mjs](https://github.com/Liplus-Project/github-rag-mcp/blob/main/scripts/generate-tool-contracts.mjs) — generation of the shipped JSON
+- [scripts/check-schema-drift.mjs](https://github.com/Liplus-Project/github-rag-mcp/blob/main/scripts/check-schema-drift.mjs) — contract equality check
+- [mcp-server/server/remote-client.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/remote-client.js) — bridge-to-Worker connection
+- [mcp-server/server/tools.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/tools.js) — bridge tool list

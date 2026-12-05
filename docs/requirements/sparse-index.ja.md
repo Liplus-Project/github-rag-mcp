@@ -11,7 +11,7 @@
 - **R-3 クエリの組み立て** — 自然言語側は分かち書きしたクエリから、trigram 側は生のクエリから、それぞれ別の `MATCH` 文字列を組む。各トークンを二重引用符で囲み、中の `"` は 2 つ重ねる。空白だけのクエリでは `MATCH` を発行しない。
 - **R-4 2 段の一致** — 自然言語側は、全トークンを要求する strict と、どれか 1 つを含めばよい relaxed の 2 本を 1 つの問い合わせで引き、strict の結果を必ず先に並べる。同じ行が両方に出たら良い方を残してから件数で切る。trigram 側は strict だけを引く。
 - **R-5 絞り込み** — repo・種類・state・milestone・文書の path prefix は SQL の条件として検索の前に絞り込む。repo はフルスラッグの完全一致。
-- **R-6 順位** — BM25 の値（小さいほど良い）で並べ、融合では順位に変換して使う（[検索](hybrid-search.ja.md) R-3）。
+- **R-6 順位** — BM25 の値（小さいほど良い）で並べ、融合では順位に変換して使う（[検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-3）。
 - **R-7 既存行の再分かち書き** — `POST /admin/backfill-fts-segments` は、分かち書きされていない既存行を rowid の cursor でまとめて分かち書きし直す。分かち書き済みの行は書かずに飛ばし、途中で止めても先頭から再実行できる。
 
 ## 適用範囲
@@ -27,7 +27,7 @@
 - **R-3** — 引用符を含むトークン、空白だけの入力が正しく扱われる。
 - **R-4** — 日本語・英語とも、短い・中くらい・長いクエリのどれでも sparse 側の一致が残る。短いクエリでは全トークン一致の行が部分一致より上に来る。共通の語が助詞だけの文書は、本当に一致する文書より下に来る。どの長さでも共通のトークンを持たない文書は返らない。
 - **R-5** — repo・種類・path prefix の条件で候補が絞られ、`wiki_doc` の指定で絞らない場合の結果は変わらない。
-- **R-6** — 未（BM25 の向き）。順位への変換は [検索](hybrid-search.ja.md) R-3。
+- **R-6** — 未（BM25 の向き）。順位への変換は [検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-3。
 - **R-7** — 未分かち書きの行がまとめて分かち書きされ、2 回目の実行は何も書かない。範囲が空なら走査終了を報告する。
 
 ## 確認方法
@@ -44,8 +44,8 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/fts.ts](../../src/fts.ts) — FTS5 の読み書き、クエリの組み立て、2 段の一致
-- [src/segment.ts](../../src/segment.ts) — 分かち書き
-- [src/index.ts](../../src/index.ts) — `/admin/backfill-fts-segments`
-- [migrations/0005_fts5_tokenizer_isolation.sql](../../migrations/0005_fts5_tokenizer_isolation.sql) — tokenizer ごとの表の分離
-- [migrations/0006_fts5_segmented_nat_index.sql](../../migrations/0006_fts5_segmented_nat_index.sql) — 分かち書き済み本文の列
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — FTS5 の読み書き、クエリの組み立て、2 段の一致
+- [src/segment.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/segment.ts) — 分かち書き
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/admin/backfill-fts-segments`
+- [migrations/0005_fts5_tokenizer_isolation.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0005_fts5_tokenizer_isolation.sql) — tokenizer ごとの表の分離
+- [migrations/0006_fts5_segmented_nat_index.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0006_fts5_segmented_nat_index.sql) — 分かち書き済み本文の列

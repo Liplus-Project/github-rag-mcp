@@ -40,7 +40,7 @@
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
 - **R-1** — 未。
-- **R-2** — `src/graph.test.ts` 全件。`src/graph.workers.test.ts` 「writes one typed edge per line and traverses them with the relation as path kind」、「replaces the edges on a body edit and clears them when the section is gone」、「deleteEdgesForVector removes both the item's own edges and the edges pointing at it」、「leaves wiki mention edges alone: the two writers never share a source vector ID」。`src/poller.test.ts` 「rebuilds edges for embedded items only, from the fetched body」、「does not let a failed edge write fail the item」。webhook 側は [Webhook 取り込み](webhook-ingestion.ja.md) R-9。
+- **R-2** — `src/graph.test.ts` 全件。`src/graph.workers.test.ts` 「writes one typed edge per line and traverses them with the relation as path kind」、「replaces the edges on a body edit and clears them when the section is gone」、「deleteEdgesForVector removes both the item's own edges and the edges pointing at it」、「leaves wiki mention edges alone: the two writers never share a source vector ID」。`src/poller.test.ts` 「rebuilds edges for embedded items only, from the fetched body」、「does not let a failed edge write fail the item」。webhook 側は [Webhook 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/webhook-ingestion.ja.md) R-9。
 - **R-3** — `src/graph.workers.test.ts` 「writes one typed edge per line and traverses them with the relation as path kind」。2 hop は `src/memory-e2e.workers.test.ts` 「issue Related Issues edges: url/title/graph_from, confirmed cross-repository two-hop path, rolled_back」。
 - **R-4** — 未。
 - **R-5** — `src/mcp-stateless-contract.test.ts` 「publishes the keyword / relationship axis split with its triage rule」、「carries no ranker score of any kind」、「keeps origin and hop distance as the axis's own ordering context」。
@@ -49,7 +49,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/graph.ts](../../src/graph.ts) — エッジの抽出・書き込み・削除・辿り方
-- [src/mcp.ts](../../src/mcp.ts) — `graph_results` の組み立て
-- [src/index.ts](../../src/index.ts) — `/admin/backfill-edges`
-- [migrations/0002_graph_edges.sql](../../migrations/0002_graph_edges.sql) — エッジの表
+- [src/graph.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/graph.ts) — エッジの抽出・書き込み・削除・辿り方
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — `graph_results` の組み立て
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/admin/backfill-edges`
+- [migrations/0002_graph_edges.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0002_graph_edges.sql) — エッジの表

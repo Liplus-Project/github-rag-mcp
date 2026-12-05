@@ -4,7 +4,7 @@
 
 Make doc and Wiki text beyond the ingest ceiling (8000 characters) findable by term match, and return the matched passage of the original as a verified excerpt — without changing default search or ingestion.
 
-The detailed contracts are in [Doc/wiki full sparse sources](../6-full-sparse-sources.ja.md) and [Matched document context](../7-matched-context.ja.md) (Japanese only).
+The detailed contracts are in [Doc/wiki full sparse sources](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/6-full-sparse-sources.ja.md) and [Matched document context](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md) (Japanese only).
 
 ## Requirements
 
@@ -49,8 +49,8 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`). In test names, `${type
 
 ## Implementation
 
-- [src/doc-sparse.ts](../../src/doc-sparse.ts) — full-text assembly and limits
-- [src/backfill-doc-sparse.ts](../../src/backfill-doc-sparse.ts) — operator path
-- [src/matched-context.ts](../../src/matched-context.ts) — matched search and excerpt verification
-- [src/fts.ts](../../src/fts.ts) — full-text and prefix FTS search
-- [migrations/0009_doc_sparse_sources.sql](../../migrations/0009_doc_sparse_sources.sql) — full-text tables
+- [src/doc-sparse.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/doc-sparse.ts) — full-text assembly and limits
+- [src/backfill-doc-sparse.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-doc-sparse.ts) — operator path
+- [src/matched-context.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/matched-context.ts) — matched search and excerpt verification
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — full-text and prefix FTS search
+- [migrations/0009_doc_sparse_sources.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0009_doc_sparse_sources.sql) — full-text tables
