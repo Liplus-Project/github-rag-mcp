@@ -15,7 +15,7 @@ Index GitHub Wiki pages, which have neither an API nor webhooks; reach every pag
 - **R-7 Lap completion** — The page after which the current lap started is saved. When the cursor comes back around, `wrapped: true` is returned and the next lap starts. An explicit `cursor` starts a new lap from there.
 - **R-8 Orphan removal** — Pages absent from the current listing are collected as candidates from both the structured store and the FTS5 rows, and torn down on Vectorize, D1 FTS5, relationship edges and the structured store independently. The structured-store record is kept when the FTS5 delete fails, and retried next run. A run whose listing could not be read removes nothing.
 - **R-9 Existence probe before removal** — For each candidate, request the body location with every extension, and remove the page only when 404 is observed for all of them. On 200, a network error or any other status, the page is withheld and reported in `orphansWithheld`. Per repository per run, removals are capped at 5 and probes at 15; a withheld candidate does not consume the removal cap. The whole candidate list is walked until either cap runs out. A run in which candidates reach half the indexed page count only logs a warning.
-- **R-10 Run-wide budget** — A repository whose existence probe, listing and first page's candidates cannot be funded is not started, and its cursor stays where the previous run left it ([Scheduled ingestion](cron-polling.md) R-2, R-3). The walk stops before the first page that no longer fits. On detecting invocation-limit exhaustion, the run ends: the cursor of the page in progress does not move, removal is skipped, and remaining repositories are not touched.
+- **R-10 Run-wide budget** — A repository whose existence probe, listing and first page's candidates cannot be funded is not started, and its cursor stays where the previous run left it ([Scheduled ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.md) R-2, R-3). The walk stops before the first page that no longer fits. On detecting invocation-limit exhaustion, the run ends: the cursor of the page in progress does not move, removal is skipped, and remaining repositories are not touched.
 - **R-11 Unobserved failures** — A page whose candidates all returned 404 counts as `failed`; a page whose fetch threw counts as `inconclusive`. The cursor advances on `inconclusive` as well.
 - **R-12 On-demand ingestion** — `POST /admin/backfill-wiki?repo=owner/repo[&limit=N][&cursor=SLUG]` runs the same pass immediately with a budget of `limit` (1–40, default 20), sharing the cursor with cron. `cursor=` (empty) restarts from the head of the listing.
 
@@ -59,7 +59,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/poller.ts](../../src/poller.ts) — Wiki detection, listing, fetch, laps and removal
-- [src/index.ts](../../src/index.ts) — `/admin/backfill-wiki`
-- [src/pipeline/embed-doc.ts](../../src/pipeline/embed-doc.ts) — Wiki page indexing
-- [src/graph.ts](../../src/graph.ts) — removal of Wiki mention edges
+- [src/poller.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/poller.ts) — Wiki detection, listing, fetch, laps and removal
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/admin/backfill-wiki`
+- [src/pipeline/embed-doc.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-doc.ts) — Wiki page indexing
+- [src/graph.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/graph.ts) — removal of Wiki mention edges

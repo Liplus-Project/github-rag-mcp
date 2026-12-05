@@ -10,8 +10,8 @@ Worker 自身が GitHub を読む経路（cron、push webhook、管理 endpoint�
 - **R-2 鍵が無いとき** — 鍵が未登録なら、`GITHUB_TOKEN` で読み、token の request を出さない。
 - **R-3 取得できないとき** — 鍵が登録されていて token を取得できない（空や読めない鍵、ID の欠落を含む）ときは、エラーをログに出し、その読み取りを失敗させる。`GITHUB_TOKEN` へ切り替えない。cron はどの repository にも進まずに終わり、push webhook と管理呼び出しは読み取り単位で失敗する。読み取り用の credential が何も無いときも、cron は何もせず終わる。
 - **R-4 使い回し** — token は isolate のメモリにだけ置き、失効の 5 分前まで使い回す。鍵や App が変わったら使い回さない。失敗の後は次の読み取りで取り直す。KV・D1・Durable Object・ログ・応答には書かない。
-- **R-5 予算への算入** — token の request は run 予算の外向き request として数える（[定期取り込み](cron-polling.ja.md) R-2）。成功する request は 1 回の呼び出しあたり最大 1 回。キャッシュから使った token は数えない。
-- **R-6 対象外の経路** — Wiki の cron は GitHub API を読まないので token を求めない。MCP ツールの GitHub 読み取りはサインインした利用者の OAuth token のまま。管理 endpoint の認証は `GITHUB_TOKEN` ヘッダの完全一致のまま（[索引の修復](index-repair.ja.md) R-1）。
+- **R-5 予算への算入** — token の request は run 予算の外向き request として数える（[定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) R-2）。成功する request は 1 回の呼び出しあたり最大 1 回。キャッシュから使った token は数えない。
+- **R-6 対象外の経路** — Wiki の cron は GitHub API を読まないので token を求めない。MCP ツールの GitHub 読み取りはサインインした利用者の OAuth token のまま。管理 endpoint の認証は `GITHUB_TOKEN` ヘッダの完全一致のまま（[索引の修復](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.ja.md) R-1）。
 
 ## 適用範囲
 
@@ -42,7 +42,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/github-app-auth.ts](../../src/github-app-auth.ts) — JWT の署名、token の取得と使い回し
-- [src/run-budget.ts](../../src/run-budget.ts) — token request の算入
-- [src/poller.ts](../../src/poller.ts) — cron の読み取り
-- [src/webhook.ts](../../src/webhook.ts) — push webhook の読み取り
+- [src/github-app-auth.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/github-app-auth.ts) — JWT の署名、token の取得と使い回し
+- [src/run-budget.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/run-budget.ts) — token request の算入
+- [src/poller.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/poller.ts) — cron の読み取り
+- [src/webhook.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/webhook.ts) — push webhook の読み取り

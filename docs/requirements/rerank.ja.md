@@ -15,7 +15,7 @@
 
 ## 適用範囲
 
-- search mode の `search`（[検索](hybrid-search.ja.md) R-5）。時系列スキャンと本文の取得では動かない。
+- search mode の `search`（[検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-5）。時系列スキャンと本文の取得では動かない。
 - モデルは英語を主にしたもので、日本語の候補では順位の質が下がりうる。本文の補完はモデルを動かすためのもので、多言語対応にするものではない。
 - Workers AI Free の 1 日 10,000 neurons の範囲で使う。
 
@@ -41,6 +41,6 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/rerank.ts](../../src/rerank.ts) — 入力の組み立て、モデル呼び出し、適用の判定
-- [src/mcp.ts](../../src/mcp.ts) — 本文の補完と結果への反映
-- [src/graph.ts](../../src/graph.ts) — `search_docs` からの本文のまとめ読み
+- [src/rerank.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/rerank.ts) — 入力の組み立て、モデル呼び出し、適用の判定
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — 本文の補完と結果への反映
+- [src/graph.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/graph.ts) — `search_docs` からの本文のまとめ読み

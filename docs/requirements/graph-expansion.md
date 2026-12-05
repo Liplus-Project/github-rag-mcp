@@ -40,7 +40,7 @@ Pull back structurally close judgments even when no terms match — mentions bet
 CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 - **R-1** — None.
-- **R-2** — `src/graph.test.ts`, every test. `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind", "replaces the edges on a body edit and clears them when the section is gone", "deleteEdgesForVector removes both the item's own edges and the edges pointing at it", "leaves wiki mention edges alone: the two writers never share a source vector ID". `src/poller.test.ts` "rebuilds edges for embedded items only, from the fetched body", "does not let a failed edge write fail the item". Webhook side: [Webhook ingestion](webhook-ingestion.md) R-9.
+- **R-2** — `src/graph.test.ts`, every test. `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind", "replaces the edges on a body edit and clears them when the section is gone", "deleteEdgesForVector removes both the item's own edges and the edges pointing at it", "leaves wiki mention edges alone: the two writers never share a source vector ID". `src/poller.test.ts` "rebuilds edges for embedded items only, from the fetched body", "does not let a failed edge write fail the item". Webhook side: [Webhook ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/webhook-ingestion.md) R-9.
 - **R-3** — `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind". Two hops: `src/memory-e2e.workers.test.ts` "issue Related Issues edges: url/title/graph_from, confirmed cross-repository two-hop path, rolled_back".
 - **R-4** — None.
 - **R-5** — `src/mcp-stateless-contract.test.ts` "publishes the keyword / relationship axis split with its triage rule", "carries no ranker score of any kind", "keeps origin and hop distance as the axis's own ordering context".
@@ -49,7 +49,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/graph.ts](../../src/graph.ts) — edge extraction, writes, deletion and traversal
-- [src/mcp.ts](../../src/mcp.ts) — assembling `graph_results`
-- [src/index.ts](../../src/index.ts) — `/admin/backfill-edges`
-- [migrations/0002_graph_edges.sql](../../migrations/0002_graph_edges.sql) — edge table
+- [src/graph.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/graph.ts) — edge extraction, writes, deletion and traversal
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — assembling `graph_results`
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/admin/backfill-edges`
+- [migrations/0002_graph_edges.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0002_graph_edges.sql) — edge table

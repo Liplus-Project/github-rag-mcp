@@ -15,7 +15,7 @@ Re-read the fused candidates as query–body pairs and re-order them to raise pr
 
 ## Scope
 
-- `search` in search mode ([Search](hybrid-search.md) R-5). It does not run in the activity scan or content fetch.
+- `search` in search mode ([Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-5). It does not run in the activity scan or content fetch.
 - The model is primarily English; ranking quality on Japanese candidates can be lower. Supplying bodies makes the model run; it does not make it multilingual.
 - Used within Workers AI Free's 10,000 neurons per day.
 
@@ -41,6 +41,6 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/rerank.ts](../../src/rerank.ts) — input preparation, model call, applied judgement
-- [src/mcp.ts](../../src/mcp.ts) — body supply and applying scores to results
-- [src/graph.ts](../../src/graph.ts) — batched body read from `search_docs`
+- [src/rerank.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/rerank.ts) — input preparation, model call, applied judgement
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — body supply and applying scores to results
+- [src/graph.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/graph.ts) — batched body read from `search_docs`

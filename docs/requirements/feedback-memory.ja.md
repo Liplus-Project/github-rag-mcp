@@ -4,7 +4,7 @@
 
 エージェントが検索の履歴を読み返し、どの資料を選び・確かめ・使ったかを記録し、実際に役立った関係の経路だけを強め、誤りだったと分かった強化を取り消せるようにする。キーワード検索の順位は変えない。
 
-契約の詳細（上限値、ID と版、冪等性、エラー、移行）は [非公開の検索 feedback memory](../2-feedback-memory.ja.md) に定める。
+契約の詳細（上限値、ID と版、冪等性、エラー、移行）は [非公開の検索 feedback memory](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/2-feedback-memory.ja.md) に定める。
 
 ## 要求
 
@@ -21,8 +21,8 @@
 
 ## 適用範囲
 
-- サインイン済みの利用者の MCP 呼び出し（[MCP 提供面](mcp-surface.ja.md)、[組織メンバーに限ったサインイン](org-membership.ja.md)）。
-- 関係の強化は [関係グラフ](graph-expansion.ja.md) のエッジに対してだけ働く。
+- サインイン済みの利用者の MCP 呼び出し（[MCP 提供面](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/mcp-surface.ja.md)、[組織メンバーに限ったサインイン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/org-membership.ja.md)）。
+- 関係の強化は [関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md) のエッジに対してだけ働く。
 - 記録は Durable Object の SQLite に保存し、自動の削除は行わない。
 
 ## 合格条件
@@ -55,7 +55,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/memory.ts](../../src/memory.ts) — trace・段階・activation・強化・取り消しの保存
-- [src/memory-api.ts](../../src/memory-api.ts) — 検索結果からの資料の識別と経路の検証
-- [src/memory-contract.ts](../../src/memory-contract.ts) — ツールの契約
-- [src/mcp.ts](../../src/mcp.ts) — ツールの登録と `use_memory`
+- [src/memory.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory.ts) — trace・段階・activation・強化・取り消しの保存
+- [src/memory-api.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory-api.ts) — 検索結果からの資料の識別と経路の検証
+- [src/memory-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory-contract.ts) — ツールの契約
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — ツールの登録と `use_memory`

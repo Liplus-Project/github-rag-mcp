@@ -12,11 +12,11 @@
 - **R-4 文書の path prefix** — `type: "doc"` の `path_prefix` はストア側の問い合わせに渡し、返った行も前方一致で確かめる。prefix 外の新しい文書がどれほど多くても、prefix 内の行が返る。
 - **R-5 打ち切りの報告** — 応答の上位に `truncated` を持つ。面の上限まで読んだとき、または集めた行が `top_k` を超えたときに `true` にする。呼び出し側は、返った最も古い行の時刻を次の `until` にして遡れる。
 - **R-6 repository の不一致** — 候補が 0 件で、すべての取得元が完了したときだけ、時間・種類・path の条件を外して、構造化ストアの全面で `repo` の行があるかを確かめる。どこにも無ければ `filters_unmatched` に `repo` を載せる。窓の外や別の種類にだけある repository は `[]`。確認の失敗や不正な応答では載せない。スキャンでは `path_prefix` の不一致を判定しない。
-- **R-7 同一実体の集約** — 時刻順に並べた後、件数で切る前に同じ実体の行をまとめる（[同一実体の集約](entity-aggregation.ja.md)）。
+- **R-7 同一実体の集約** — 時刻順に並べた後、件数で切る前に同じ実体の行をまとめる（[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md)）。
 
 ## 適用範囲
 
-- `search` を `query` なしで呼んだとき。`vector_ids` があれば本文の取得が優先する（[本文の取得](content-fetch.ja.md)）。
+- `search` を `query` なしで呼んだとき。`vector_ids` があれば本文の取得が優先する（[本文の取得](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/content-fetch.ja.md)）。
 - 行は構造化ストアから読むため、`vector_id` を持たない。
 
 ## 合格条件
@@ -27,7 +27,7 @@
 - **R-4** — prefix 外の新しい文書が上限を埋める状況でも、prefix 内の文書が返る。
 - **R-5** — ストアの上限で読み切ったとき、または集めた行が 1 ページより多いときに `truncated: true`。空の窓では `false`。返った最古の時刻で遡ると、ページを重ねて全件に届く。
 - **R-6** — 存在しないフルスラッグと短い repository 名で `["repo"]`、存在する repository の空の窓で `[]`。どの面にだけある repository でも `[]`。取得元の 1 つが使えないときは不一致を主張しない。候補があるとき、`repo` が無いとき、取得が完了していないときは確認しない。
-- **R-7** — [同一実体の集約](entity-aggregation.ja.md) の合格条件に従う。
+- **R-7** — [同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) の合格条件に従う。
 
 ## 確認方法
 
@@ -39,10 +39,10 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-4** — `src/scan.workers.test.ts` 「pushes the prefix below the recency cap instead of starving matching docs」。
 - **R-5** — `src/scan.workers.test.ts` 「flags truncated when the store cap ends the read」、「flags truncated when the merged set is longer than the page」、「reports an empty window as not truncated」、「walks backwards page by page using the oldest row returned」。
 - **R-6** — `src/scan.workers.test.ts` 「distinguishes a missing full slug and a short repo name from an empty window」、「includes repo present only in %s」、「does not turn an unavailable structured source into absence」。`src/scan.test.ts` 「skips probe without repo and when candidates exist」、「does not probe incomplete candidate reads」、「reports only an explicit successful absence result」。`src/mcp-stateless-contract.test.ts` 「serializes scan filters_unmatched on zero-result responses」。
-- **R-7** — [同一実体の集約](entity-aggregation.ja.md) のテスト。
+- **R-7** — [同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) のテスト。
 
 ## 実現
 
-- [src/scan.ts](../../src/scan.ts) — スキャンの集約、既定の窓、repository の確認
-- [src/store.ts](../../src/store.ts) — 各面の時間の窓
-- [src/mcp.ts](../../src/mcp.ts) — モードの切り替えと応答
+- [src/scan.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/scan.ts) — スキャンの集約、既定の窓、repository の確認
+- [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — 各面の時間の窓
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — モードの切り替えと応答

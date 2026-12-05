@@ -39,11 +39,11 @@ CI テストはルートの `npm test`（`*.workers.test.ts` 以外は vitest、
 
 ## 実現
 
-- [src/mcp.ts](../../src/mcp.ts) — MCP サーバーとツール登録
-- [src/index.ts](../../src/index.ts) — `/mcp` の振り分け
-- [src/search-contract.ts](../../src/search-contract.ts) — `search` の入出力契約
-- [src/memory-contract.ts](../../src/memory-contract.ts) — feedback memory ツールの契約
-- [scripts/generate-tool-contracts.mjs](../../scripts/generate-tool-contracts.mjs) — 同梱 JSON の生成
-- [scripts/check-schema-drift.mjs](../../scripts/check-schema-drift.mjs) — 契約の一致検査
-- [mcp-server/server/remote-client.js](../../mcp-server/server/remote-client.js) — ブリッジから Worker への接続
-- [mcp-server/server/tools.js](../../mcp-server/server/tools.js) — ブリッジのツール一覧
+- [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — MCP サーバーとツール登録
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/mcp` の振り分け
+- [src/search-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/search-contract.ts) — `search` の入出力契約
+- [src/memory-contract.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/memory-contract.ts) — feedback memory ツールの契約
+- [scripts/generate-tool-contracts.mjs](https://github.com/Liplus-Project/github-rag-mcp/blob/main/scripts/generate-tool-contracts.mjs) — 同梱 JSON の生成
+- [scripts/check-schema-drift.mjs](https://github.com/Liplus-Project/github-rag-mcp/blob/main/scripts/check-schema-drift.mjs) — 契約の一致検査
+- [mcp-server/server/remote-client.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/remote-client.js) — ブリッジから Worker への接続
+- [mcp-server/server/tools.js](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server/tools.js) — ブリッジのツール一覧

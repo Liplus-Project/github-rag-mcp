@@ -11,7 +11,7 @@ Catch the term matches that semantic vectors miss — code identifiers, SHAs, pr
 - **R-3 Query construction** — The natural-language side builds its `MATCH` string from the segmented query, the trigram side from the raw query. Each token is wrapped in double quotes, with inner `"` doubled. A whitespace-only query issues no `MATCH`.
 - **R-4 Two tiers** — The natural-language side runs, in one query, a strict arm requiring every token and a relaxed arm requiring any token, and always orders strict hits first. A row returned by both keeps its better entry before the count cut. The trigram side runs strict only.
 - **R-5 Filters** — Repo, type, state, milestone and doc path prefix are applied as SQL conditions before matching. Repo is an exact full-slug match.
-- **R-6 Ranking** — Rows are ordered by BM25 (lower is better), converted to ranks for fusion ([Search](hybrid-search.md) R-3).
+- **R-6 Ranking** — Rows are ordered by BM25 (lower is better), converted to ranks for fusion ([Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-3).
 - **R-7 Re-segmenting existing rows** — `POST /admin/backfill-fts-segments` re-segments unsegmented existing rows in batches over a rowid cursor. Already-segmented rows are skipped without a write, so an interrupted run can restart from the beginning.
 
 ## Scope
@@ -27,7 +27,7 @@ Catch the term matches that semantic vectors miss — code identifiers, SHAs, pr
 - **R-3** — Tokens containing quotes and whitespace-only input are handled correctly.
 - **R-4** — For both Japanese and English, short, medium and long queries keep sparse hits. On a short query, an all-token hit ranks above partial matches. A document sharing only a particle ranks below a real match. At no length does a document sharing no token come back.
 - **R-5** — Repo, type and path prefix conditions narrow the candidates, and specifying `wiki_doc` does not change the unfiltered set.
-- **R-6** — None (BM25 direction). Rank conversion is [Search](hybrid-search.md) R-3.
+- **R-6** — None (BM25 direction). Rank conversion is [Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-3.
 - **R-7** — Unsegmented rows are re-segmented in batches, and a second run writes nothing. An empty range reports the scan as exhausted.
 
 ## Verification
@@ -44,8 +44,8 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 ## Implementation
 
-- [src/fts.ts](../../src/fts.ts) — FTS5 reads and writes, query construction, two tiers
-- [src/segment.ts](../../src/segment.ts) — word segmentation
-- [src/index.ts](../../src/index.ts) — `/admin/backfill-fts-segments`
-- [migrations/0005_fts5_tokenizer_isolation.sql](../../migrations/0005_fts5_tokenizer_isolation.sql) — per-tokenizer table isolation
-- [migrations/0006_fts5_segmented_nat_index.sql](../../migrations/0006_fts5_segmented_nat_index.sql) — segmented body column
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — FTS5 reads and writes, query construction, two tiers
+- [src/segment.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/segment.ts) — word segmentation
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/admin/backfill-fts-segments`
+- [migrations/0005_fts5_tokenizer_isolation.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0005_fts5_tokenizer_isolation.sql) — per-tokenizer table isolation
+- [migrations/0006_fts5_segmented_nat_index.sql](https://github.com/Liplus-Project/github-rag-mcp/blob/main/migrations/0006_fts5_segmented_nat_index.sql) — segmented body column

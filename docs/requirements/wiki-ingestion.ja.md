@@ -15,7 +15,7 @@ API も webhook も持たない GitHub Wiki のページを索引し、どれほ
 - **R-7 周回の完了** — 現在の周回がどのページの次から始まったかを保存し、cursor が一周して戻ったときに `wrapped: true` を返して次の周回を始める。`cursor` を明示したときは、その位置から新しい周回を始める。
 - **R-8 消えたページの削除** — 現在の列挙に無いページを、構造化ストアと FTS5 の行の両方から候補として集め、Vectorize・D1 FTS5・関係エッジ・構造化ストアの 4 面をそれぞれ独立に消す。構造化ストアの記録は FTS5 の削除が失敗したら残し、次の run で再試行する。列挙が読めなかった run では削除を一切しない。
 - **R-9 削除前の実在確認** — 候補ごとに、本文の取得先を全拡張子で問い、すべてで 404 を観測したときだけ消す。200・通信エラー・その他の status では消さずに `orphansWithheld` として報告する。削除は 1 repository・1 run 最大 5 件、実在確認は最大 15 件で、見送りは削除枠を使わない。候補リスト全体を、どちらかの枠が尽きるまで歩く。候補数が索引済みページ数の半分に達した run では警告ログだけを出す。
-- **R-10 run 全体の予算** — 存在確認・列挙・先頭ページの候補を賄えない repository は始めず、cursor は前の run の位置のままにする（[定期取り込み](cron-polling.ja.md) R-2、R-3）。walk は収まらなくなったページの手前で止める。呼び出し上限の枯渇を検知したら run を終え、試行中のページの cursor を動かさず、削除を省き、残りの repository に触れない。
+- **R-10 run 全体の予算** — 存在確認・列挙・先頭ページの候補を賄えない repository は始めず、cursor は前の run の位置のままにする（[定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) R-2、R-3）。walk は収まらなくなったページの手前で止める。呼び出し上限の枯渇を検知したら run を終え、試行中のページの cursor を動かさず、削除を省き、残りの repository に触れない。
 - **R-11 観測していない失敗** — 候補がすべて 404 を返したページは `failed`、取得が例外になったページは `inconclusive` と別に数える。`inconclusive` でも cursor は進める。
 - **R-12 即時の取り込み** — `POST /admin/backfill-wiki?repo=owner/repo[&limit=N][&cursor=SLUG]` は同じ pass を予算 `limit`（1〜40、既定 20）で即時に実行する。cron と cursor を共有する。`cursor=`（空）は列挙の先頭からやり直す。
 
@@ -59,7 +59,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/poller.ts](../../src/poller.ts) — Wiki の検出・列挙・取得・周回・削除
-- [src/index.ts](../../src/index.ts) — `/admin/backfill-wiki`
-- [src/pipeline/embed-doc.ts](../../src/pipeline/embed-doc.ts) — Wiki ページの索引
-- [src/graph.ts](../../src/graph.ts) — Wiki の言及エッジの削除
+- [src/poller.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/poller.ts) — Wiki の検出・列挙・取得・周回・削除
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — `/admin/backfill-wiki`
+- [src/pipeline/embed-doc.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-doc.ts) — Wiki ページの索引
+- [src/graph.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/graph.ts) — Wiki の言及エッジの削除

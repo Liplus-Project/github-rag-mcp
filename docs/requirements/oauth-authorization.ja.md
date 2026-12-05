@@ -19,8 +19,8 @@ MCP クライアントが GitHub App + OAuth 2.1 で Worker にサインイン�
 
 ## 適用範囲
 
-- Worker の `/oauth/*` を使うすべての MCP クライアント。主な利用者は同梱のブリッジ（[ブリッジの認証](bridge-oauth.ja.md)）。
-- サインインできる利用者は [組織メンバーに限ったサインイン](org-membership.ja.md) でさらに絞る。
+- Worker の `/oauth/*` を使うすべての MCP クライアント。主な利用者は同梱のブリッジ（[ブリッジの認証](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/bridge-oauth.ja.md)）。
+- サインインできる利用者は [組織メンバーに限ったサインイン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/org-membership.ja.md) でさらに絞る。
 - 取得回数の上限は isolate ごとで、Workers 全体では一貫しない。全体の上限には Cloudflare の Rate Limiting rule が要る。
 - 使っているライブラリの取得は redirect を追い、2xx を成功とし、特殊用途アドレスへ解決される DNS 名を拒否せず、エラーや不正な文書もキャッシュしうる。loopback の redirect URI は任意の port で一致する。これらは残る差分として受け入れる。
 - 利用者が攻撃者の host を示した画面で承認すれば、code はそこへ渡る。防御はこの画面である。承認は認可のたびに求める。
@@ -55,9 +55,9 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 ## 実現
 
-- [src/index.ts](../../src/index.ts) — OAuth provider の設定と `/oauth/*` の振り分け
-- [src/oauth.ts](../../src/oauth.ts) — authorize・callback・token の処理
-- [src/client-metadata.ts](../../src/client-metadata.ts) — CIMD の URL・文書の判定、ブリッジ用の文書、取得期限
-- [src/consent.ts](../../src/consent.ts) — 同意画面、署名付き token、cookie
-- [src/rate-limit.ts](../../src/rate-limit.ts) — 取得回数の上限
-- [wrangler.toml](../../wrangler.toml) — CIMD が要する compatibility flag
+- [src/index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/index.ts) — OAuth provider の設定と `/oauth/*` の振り分け
+- [src/oauth.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/oauth.ts) — authorize・callback・token の処理
+- [src/client-metadata.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/client-metadata.ts) — CIMD の URL・文書の判定、ブリッジ用の文書、取得期限
+- [src/consent.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/consent.ts) — 同意画面、署名付き token、cookie
+- [src/rate-limit.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/rate-limit.ts) — 取得回数の上限
+- [wrangler.toml](https://github.com/Liplus-Project/github-rag-mcp/blob/main/wrangler.toml) — CIMD が要する compatibility flag

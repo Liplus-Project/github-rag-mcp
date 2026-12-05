@@ -857,11 +857,13 @@ Issue #263 investigation reproduces partial issue_comment.deleted teardown: reta
 
 Issue #259 version contract: live inline doc/wiki uses the returned-text SHA-256 version and provenance separate from the index snapshot. Changed live text gets a different source ID even at the same index timestamp. Do not duplicate the body in memory.
 
+## Wiki mirror
+
+Every top-level `docs/*.md` is copied to the GitHub Wiki under the same name, so the wiki mirrors `docs/`. The documents under `docs/requirements/` are copied under the names listed in `docs/wiki/pages.tsv` (`requirements-<file name>`). The upper part of the wiki sidebar is copied from `docs/wiki/_Sidebar-head.md`; it links the existing Feedback Memory EN/JA pages and every nested page so release wiki navigation includes them. Links out of a nested document and links into one are written as absolute `https://github.com/Liplus-Project/github-rag-mcp/blob/main/...` URLs so they resolve from the wiki as well. A PR that adds, renames or removes a nested document updates `pages.tsv` and `_Sidebar-head.md` in the same PR.
+
 ## Release metadata consistency (Issue #261)
 
 Both CD packaging jobs must derive the bridge package, lock root, MCP Bundle manifest and MCP registry npm versions from the same validated release tag and assert agreement before packing or publishing. Preserve dependency versions, schemas, runtime constraints and Worker behavior. [Versioning and published artifacts](installation.md#versioning-and-published-artifacts) owns the affected fields and validation command. Committed versions remain placeholders. The npm publishing job uses Trusted Publishing (OIDC) with job-scoped `contents: read` / `id-token: write`, a compatible pinned npm CLI, and no npm token publishing path. [Publishing authentication](installation.md#npm-publishing-authentication) defines the publisher identity and verification boundary.
-
-The source `docs/_Sidebar.md` must link the existing Feedback Memory EN/JA pages so release wiki navigation includes them.
 
 ### Offline document-tail comparison (#279)
 

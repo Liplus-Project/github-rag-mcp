@@ -34,6 +34,6 @@ CI テストは `node --test scripts/sync-release-version.test.mjs` で実行す
 
 ## 実現
 
-- [scripts/sync-release-version.mjs](../../scripts/sync-release-version.mjs) — 版の検証と同期
-- [.github/workflows/cd.yml](../../.github/workflows/cd.yml) — packaging と公開の job
-- [mcp-server/package.json](../../mcp-server/package.json)、[mcp-server/manifest.json](../../mcp-server/manifest.json)、[mcp-server/server.json](../../mcp-server/server.json) — 同期する metadata
+- [scripts/sync-release-version.mjs](https://github.com/Liplus-Project/github-rag-mcp/blob/main/scripts/sync-release-version.mjs) — 版の検証と同期
+- [.github/workflows/cd.yml](https://github.com/Liplus-Project/github-rag-mcp/blob/main/.github/workflows/cd.yml) — packaging と公開の job
+- [mcp-server/package.json](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/package.json)、[mcp-server/manifest.json](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/manifest.json)、[mcp-server/server.json](https://github.com/Liplus-Project/github-rag-mcp/blob/main/mcp-server/server.json) — 同期する metadata

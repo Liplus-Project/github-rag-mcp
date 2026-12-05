@@ -8,7 +8,7 @@ Write each ingested GitHub item to both the dense (Vectorize) and the sparse (D1
 
 - **R-1 Embedding input** — The model is `@cf/baai/bge-m3` (1024 dimensions, cosine). The input is title and body for issues / PRs / releases, path and body for docs and Wiki pages, commit message, file path and patch for diffs, and author and body for comments and reviews. One input is truncated at 8000 characters.
 - **R-2 Change detection** — Change is judged by `sha256(title + "\n\n" + body)` for issues / PRs / releases, blob SHA for docs, and body SHA-256 for Wiki pages; unchanged items are not re-embedded. Diffs are append-only: an indexed `(commit_sha, file_path)` is not rebuilt.
-- **R-3 Writing both indexes** — An embedded item is written to Vectorize and to D1 FTS5 `search_docs` under the same vector ID. In FTS5, diffs go to the trigram (code) side and everything else to the natural-language side ([Full-text index](sparse-index.md) R-1).
+- **R-3 Writing both indexes** — An embedded item is written to Vectorize and to D1 FTS5 `search_docs` under the same vector ID. In FTS5, diffs go to the trigram (code) side and everything else to the natural-language side ([Full-text index](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.md) R-1).
   - Issues / PRs / releases / comments: an FTS5 write failure does not undo the Vectorize write; the next reindex reconciles the sparse side.
   - Docs and Wiki pages: an FTS5 write failure fails the whole item, and the structured store keeps the previous version; the next ingestion retries it.
 - **R-4 Metadata-only updates** — When the body is unchanged and only state, labels, milestone or assignees changed, dense and sparse metadata are written independently of each other without embedding. The structured store's comparison baseline advances only when both succeed; if either fails it does not advance, so the next poll or webhook retries. The sparse side is updated even for an item with no vector in Vectorize.
@@ -19,8 +19,8 @@ Write each ingested GitHub item to both the dense (Vectorize) and the sparse (D1
 
 ## Scope
 
-- Every ingestion path: webhook ([Webhook ingestion](webhook-ingestion.md)), cron ([Scheduled ingestion](cron-polling.md), [Wiki ingestion](wiki-ingestion.md)) and repair ([Index repair](index-repair.md)).
-- Vectorize allows 10 metadata indexes per index; the R-8 assignment is configured on a freshly created index. Vectorize metadata filters have no cross-field OR, so labels and assignees are handled by post-filtering ([Search](hybrid-search.md) R-4).
+- Every ingestion path: webhook ([Webhook ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/webhook-ingestion.md)), cron ([Scheduled ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.md), [Wiki ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.md)) and repair ([Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md)).
+- Vectorize allows 10 metadata indexes per index; the R-8 assignment is configured on a freshly created index. Vectorize metadata filters have no cross-field OR, so labels and assignees are handled by post-filtering ([Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-4).
 
 ## Pass conditions
 
@@ -30,7 +30,7 @@ Write each ingested GitHub item to both the dense (Vectorize) and the sparse (D1
 - **R-4** — A state-only change writes both dense and sparse and advances the baseline. If either write fails, the baseline does not advance and the next delivery writes again. An item with no vector still gets its sparse state updated and the baseline advanced.
   - On failure: a delivery that changes nothing performs neither write and only advances the baseline.
 - **R-5** — An ordinary commit takes one call; every batch costs 60000 or less, and every input is sent exactly once, in order. The batch shapes production rejected (18 files, 16 Japanese files, 44 files) are split into several batches. When one batch is rejected, the files of the other batches are still indexed.
-- **R-6** — An item that failed to embed is processed again on the next run ([Scheduled ingestion](cron-polling.md) R-6, R-7, R-11).
+- **R-6** — An item that failed to embed is processed again on the next run ([Scheduled ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.md) R-6, R-7, R-11).
 - **R-7** — IDs for the same input are equal, very long input still fits in 64 bytes, and joins of space-containing parts do not collide.
 - **R-8** — None (metadata assignment).
 
@@ -43,18 +43,18 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 - **R-3** — `src/pipeline/embed-doc.test.ts` "reports a doc as failed and leaves its store record alone", "reports a wiki page as failed and leaves its store record alone", "writes the store record once the FTS5 row is in". `src/fts.test.ts` "routes diff to the trigram (code) tokenizer and everything else to nat". FTS5 failure handling for issues and the like: none.
 - **R-4** — `src/pipeline/embed-issue.test.ts` "writes both the dense and the sparse side, then advances the baseline", "skips both mirrors and still advances the baseline when nothing changed", "holds the IssueStore baseline when the sparse write fails", "holds the IssueStore baseline when the dense write fails", "retries on the next delivery because the baseline is still stale", "still writes the sparse state and advances the baseline".
 - **R-5** — `src/pipeline/embedding.test.ts` the planEmbeddingBatches and WORKERS_AI_BATCH_CONTEXT_LIMIT groups. `src/pipeline/embed-diff.test.ts` "still sends an ordinary commit as one call", "splits a commit of large patches that a file count would have kept in one call", "splits the 18-file commit shape that an estimated budget let through", "splits the 16-file Japanese commit that a character budget let through", "clears the 44-file commit the watermark has been held on", "keeps each embed call paired with its own slice of files", "loses only the failing batch when one embed call is rejected", "skips files with no patch and reports them separately".
-- **R-6** — The tests of [Scheduled ingestion](cron-polling.md) R-6, R-7, R-11.
+- **R-6** — The tests of [Scheduled ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.md) R-6, R-7, R-11.
 - **R-7** — `src/pipeline/vector-id.test.ts`, every test ("is deterministic — same inputs produce the same ID" and the rest).
 - **R-8** — None.
 
 ## Implementation
 
-- [src/pipeline/embedding.ts](../../src/pipeline/embedding.ts) — embedding calls and batch planning
-- [src/pipeline/hash.ts](../../src/pipeline/hash.ts) — change-detection hashes and input preparation
-- [src/pipeline/vector-id.ts](../../src/pipeline/vector-id.ts) — vector IDs
-- [src/pipeline/embed-issue.ts](../../src/pipeline/embed-issue.ts) — issues / PRs
-- [src/pipeline/embed-release.ts](../../src/pipeline/embed-release.ts) — releases
-- [src/pipeline/embed-comment.ts](../../src/pipeline/embed-comment.ts) — comments and reviews
-- [src/pipeline/embed-doc.ts](../../src/pipeline/embed-doc.ts) — docs and Wiki pages
-- [src/pipeline/embed-diff.ts](../../src/pipeline/embed-diff.ts) — diffs
-- [src/fts.ts](../../src/fts.ts) — FTS5 writes
+- [src/pipeline/embedding.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embedding.ts) — embedding calls and batch planning
+- [src/pipeline/hash.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/hash.ts) — change-detection hashes and input preparation
+- [src/pipeline/vector-id.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/vector-id.ts) — vector IDs
+- [src/pipeline/embed-issue.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-issue.ts) — issues / PRs
+- [src/pipeline/embed-release.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-release.ts) — releases
+- [src/pipeline/embed-comment.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-comment.ts) — comments and reviews
+- [src/pipeline/embed-doc.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-doc.ts) — docs and Wiki pages
+- [src/pipeline/embed-diff.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/embed-diff.ts) — diffs
+- [src/fts.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/fts.ts) — FTS5 writes
