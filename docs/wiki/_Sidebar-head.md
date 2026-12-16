@@ -29,7 +29,7 @@
 - MCP surface (protocol revision and tool contract): [[EN|requirements-mcp-surface]] / [[JA|requirements-mcp-surface.ja]]
 - Worker OAuth authorization (CIMD and consent page): [[EN|requirements-oauth-authorization]] / [[JA|requirements-oauth-authorization.ja]]
 - Organization-only sign-in: [[EN|requirements-org-membership]] / [[JA|requirements-org-membership.ja]]
-- Release artifact version consistency: [[EN|requirements-release-packaging]] / [[JA|requirements-release-packaging.ja]]
+- Release artifact version and publishing: [[EN|requirements-release-packaging]] / [[JA|requirements-release-packaging.ja]]
 - Rerank (cross-encoder): [[EN|requirements-rerank]] / [[JA|requirements-rerank.ja]]
 - Full-text index (sparse, D1 FTS5): [[EN|requirements-sparse-index]] / [[JA|requirements-sparse-index.ja]]
 - Webhook ingestion: [[EN|requirements-webhook-ingestion]] / [[JA|requirements-webhook-ingestion.ja]]

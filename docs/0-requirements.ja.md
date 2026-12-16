@@ -837,9 +837,9 @@ Issue #263 の調査で再現した issue_comment.deleted の部分削除: Vecto
 
 `docs/` 直下の `*.md` は GitHub Wiki へ同じ名前でそのまま写され、wiki は `docs/` の鏡になる。`docs/requirements/` の文書は、`docs/wiki/pages.tsv` に書いた名前（`requirements-<ファイル名>`）で写される。wiki のサイドバーの上側は `docs/wiki/_Sidebar-head.md` から写し、既存 Feedback Memory EN/JA ページと入れ子のすべてのページを参照して、release 後の Wiki navigation に含める。入れ子の文書から出るリンクと入れ子の文書へ向かうリンクは、wiki からも辿れるよう `https://github.com/Liplus-Project/github-rag-mcp/blob/main/...` の絶対 URL で書く。入れ子の文書を足す・名前を変える・消すときは、同じ PR で `pages.tsv` と `_Sidebar-head.md` を合わせる。
 
-## リリース metadata の一致（Issue #261）
+## リリース metadata の一致と公開（Issue #261、#336）
 
-両 CD packaging job は bridge package、lock root、MCP Bundle manifest、MCP registry の npm version を同じ検証済み release tag から同期し、pack / publish 前に一致を assert する。依存版、schema、runtime 条件、Worker の挙動を保持する。対象 field と検証 command は [版数と公開成果物](installation.ja.md#versioning-and-published-artifacts) に定義する。commit 済み版は placeholder のままとする。npm 公開 job は job 単位の `contents: read` / `id-token: write` と対応する固定版 npm CLI により Trusted Publishing（OIDC）を使い、npm token 公開経路を持たない。[npm 公開認証](installation.ja.md#npm-publishing-authentication) に publisher identity と検証境界を定義する。
+bridge package、lock root、MCP Bundle manifest、MCP registry の npm version は、リリース前の PR で一緒に commit し、どのコミットでも一致していなければならない。CI は pack の前にその一致を確かめ、release tag は commit した版と一致しなければならない。公開のときに版を書き込まず、作り直さない。リリースが配り npm が受け取るのは、候補コミットの CI が作り、受入テストで SHA-256 を照らした MCP Bundle と npm tarball である。依存版、schema、runtime 条件、Worker の挙動を保持する。対象 field と command は [版数と公開成果物](installation.ja.md#versioning-and-published-artifacts) に、CI の artifact、受入の記録のキー、公開のワークフローは [release-packaging](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/release-packaging.ja.md) に定義する。npm 公開は `cd.yml` から、対応する固定版 npm CLI により Trusted Publishing（OIDC）を使い、npm token 公開経路を持たない。[npm 公開認証](installation.ja.md#npm-publishing-authentication) に publisher identity と検証境界を定義する。
 
 ### Offline document-tail comparison (#279)
 

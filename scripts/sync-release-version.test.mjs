@@ -95,24 +95,28 @@ for (const fault of ['no-npm-entry', 'missing-lock-root', 'missing-version', 'in
   });
 }
 
-test('CD relative command resolves default directory and both jobs run it before output', async t => {
+test('CI command resolves the default directory and checks the committed version without writing', async t => {
   const { root, directory } = await fixture(t);
   await mkdir(join(root, 'scripts'));
   await writeFile(join(root, 'scripts/sync-release-version.mjs'), await readFile(join(scripts, 'sync-release-version.mjs')));
-  const child = spawnSync(process.execPath, ['../scripts/sync-release-version.mjs', 'v0.12.0'], {
-    cwd: directory, encoding: 'utf8', windowsHide: true,
+  const committed = JSON.parse(baseline['package.json'].toString('utf8')).version;
+  const check = tag => spawnSync(process.execPath, ['scripts/sync-release-version.mjs', tag, '--check'], {
+    cwd: root, encoding: 'utf8', windowsHide: true,
     env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: dirname(process.execPath) },
   });
-  assert.equal(child.status, 0, child.stderr);
-  await syncReleaseVersion({ tag: 'v0.12.0', packageDir: directory, checkOnly: true });
-  const workflow = await readFile(join(scripts, '../.github/workflows/cd.yml'), 'utf8');
-  const bundle = workflow.slice(workflow.indexOf('  build-mcpb:'), workflow.indexOf('  attach-mcpb:'));
-  const npm = workflow.slice(workflow.indexOf('  npm-publish:'));
-  const command = 'run: node ../scripts/sync-release-version.mjs "$TAG_NAME"';
-  for (const [job, output] of [[bundle, 'npx mcpb pack'], [npm, 'npm publish --access public']]) {
-    assert.ok(job.includes(command));
-    assert.ok(job.includes('working-directory: mcp-server'));
-    assert.ok(job.includes('TAG_NAME: ${{ github.event.release.tag_name }}'));
-    assert.ok(job.indexOf(command) < job.indexOf(output));
-  }
+  const original = await snapshot(directory);
+  const passed = check(`v${committed}`);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /verified/);
+  const other = check(committed === '9.9.9' ? 'v9.9.8' : 'v9.9.9');
+  assert.notEqual(other.status, 0);
+  assert.match(other.stderr, /version mismatch/);
+  await unchanged(directory, original);
+  const workflow = await readFile(join(scripts, '../.github/workflows/ci.yml'), 'utf8');
+  const job = workflow.slice(workflow.indexOf('\n  package:'), workflow.indexOf('\n  CI:'));
+  const command = 'node scripts/sync-release-version.mjs "v$VERSION" --check';
+  assert.ok(job.includes(`VERSION="$(node -p "require('./mcp-server/package.json').version")"`));
+  assert.ok(job.includes(command));
+  assert.ok(job.indexOf(command) < job.indexOf('npm pack'));
+  assert.ok(job.indexOf(command) < job.indexOf('npx mcpb pack'));
 });
