@@ -20,6 +20,7 @@ jobs:
         with:
           node-version: "22"
       - run: node --test scripts/sync-release-version.test.mjs
+      - run: node --test scripts/release-verified.test.mjs
       - run: node --test scripts/abstention-replay.test.mjs
       - run: node --test scripts/abstention-evaluation.test.mjs
       - run: node --test scripts/abstention-reader-transport.test.mjs
@@ -40,15 +41,50 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx wrangler deploy --dry-run --outdir dist
 
+  # The MCP Bundle and the npm tarball of this commit, kept as the artifact the
+  # acceptance check runs on and the release publishes (release-packaging R-5).
+  # The version is the one committed; it is checked, never written.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Check that every release metadata file carries the committed version
+        run: |
+          VERSION="$(node -p "require('./mcp-server/package.json').version")"
+          node scripts/sync-release-version.mjs "v$VERSION" --check
+      - run: npm ci
+        working-directory: mcp-server
+      - name: Pack the npm tarball and the MCP Bundle
+        working-directory: mcp-server
+        run: |
+          mkdir ../dist
+          npm pack --pack-destination ../dist
+          npx mcpb pack
+          mv mcp-server.mcpb ../dist/github-rag-mcp.mcpb
+          cd ../dist
+          ls -l
+          sha256sum *
+      - uses: actions/upload-artifact@v7
+        with:
+          name: github-rag-mcp-packages-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+
   # Gate job: single Required status check for branch protection.
   # Add new jobs to `needs` when CI grows. No Settings change needed.
   CI:
     if: always()
-    needs: [test]
+    needs: [test, package]
     runs-on: ubuntu-latest
     steps:
       - run: |
-          if [[ "${{ needs.test.result }}" != "success" ]]; then
-            echo "CI failed: test=${{ needs.test.result }}"
+          if [[ "${{ needs.test.result }}" != "success" || "${{ needs.package.result }}" != "success" ]]; then
+            echo "CI failed: test=${{ needs.test.result }} package=${{ needs.package.result }}"
             exit 1
           fi

@@ -502,12 +502,12 @@ POST /admin/backfill-issue-index?repo=owner/repo
 
 ## Versioning and published artifacts
 
-公開 bridge の版は **GitHub Release tag** から生成する。tag は `v` に canonical SemVer を続けた形（例 `v0.12.0`、`v1.2.3-rc.1`）。commit 済みの版は placeholder とする。
+公開 bridge の版は、リリース前の PR で `mcp-server/` に **commit した版**である。release tag（`v` に canonical SemVer を続けた形。例 `v0.13.0`、`v0.13.0-rc.1`。`+` の build metadata は付けない）はその版と一致しなければならない。公開のときに版を書き込む処理は無い。要件: [release-packaging](requirements/release-packaging.ja.md)。
 
-`.github/workflows/cd.yml` の独立した両 packaging job は、pack / publish 前に `mcp-server/` から同じ command を呼ぶ。
+版を上げるときは、リリース前の PR でリポジトリの root から実行する。
 
 ```sh
-node ../scripts/sync-release-version.mjs "$TAG_NAME"
+node scripts/sync-release-version.mjs v0.13.0
 ```
 
 script は tag 全体と metadata 4 ファイルを検証してから書き込み、次の field だけを同期する。書き込み後に読み直し、全項目が tag の `v` を除いた版に一致することを assert する。
@@ -519,20 +519,24 @@ script は tag 全体と metadata 4 ファイルを検証してから書き込�
 | `mcp-server/manifest.json` | `version` |
 | `mcp-server/server.json` | `version` と全 `registryType: "npm"` package entry の `version` |
 
-依存版、schema 識別子、Node 条件、非 npm registry entry は保持する。private な root package の Worker 版は対象外。不正 tag、読取不可・不正 JSON、version field 欠落、書込後の不一致は pack / publish step より前に job を止める。release asset upload は維持し、npm 認証は下記の契約に従う。
+依存版、schema 識別子、Node 条件、非 npm registry entry は保持する。private な root package の Worker 版は対象外。`--check` を付けると書き込まずに一致だけを検証する。CI の `package` job は pack の前に `mcp-server/package.json` の版で `--check` を走らせるので、どのコミットでも 4 ファイルの版がそろっている必要がある。
 
-`--check` を付けると生成済み metadata の一致だけを検証し、書き込まない。`node --test scripts/sync-release-version.test.mjs` と CI で、複数版、書込前の拒否、対象外 field 保持、retry、CD と同じ相対 command を検証する。
+### CI が作るパッケージ
 
-作業ツリーの placeholder が公開版より遅れていてもよいが、**各公開 artifact 内の metadata は tag と一致する必要がある**。一つのファイルだけの同期では足りない。公開版の確認には release tag または npm registry を使う。この同期処理自体は publish / tag 作成 / Worker deploy を行わない。
+main への push と main へ向けた pull request のたびに、CI の `package` job が npm の tarball（`github-rag-mcp-<版>.tgz`）と MCP Bundle（`github-rag-mcp.mcpb`）を作り、artifact `github-rag-mcp-packages-<コミットの SHA>` として残す（main への push の run は 30 日、pull request の run は 7 日）。受入テストは候補コミットの main への push の run のこのファイルで行い、リリースは同じファイルを公開する。公開のときに作り直さない。
+
+### リリースの公開
+
+`.github/workflows/cd.yml` は手で始める（workflow_dispatch）。入力は tag、受入の結果のコメント、任意の概要。候補コミットと二つの SHA-256 はコメントから読み（形は [release-packaging R-6](requirements/release-packaging.ja.md)）、CI の artifact と照らしたあとで初めて、そのコミットに下書きのリリースを作り、二つのファイルを付け、確かめた tarball を npm に公開し、リリースを公開する。合わなければ何も公開せず、下書きを消す。npm に同じ版が同じ中身で既にあるとき（npm の段のあとで失敗した run の再実行）は npm への公開を飛ばし、違う中身なら失敗する。
 
 <a id="npm-publishing-authentication"></a>
 ### npm 公開認証
 
-`.github/workflows/cd.yml` は `github-rag-mcp` を `https://registry.npmjs.org` へ [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) で公開する。`contents: read` と `id-token: write` は `npm-publish` だけに与え、MCP Bundle job の権限は維持する。この job は GitHub-hosted `ubuntu-latest` / Node 24 上で npm **11.19.1** を一時 runner に導入する（OIDC の最低条件は npm 11.5.1 / Node 22.14.0）。公開処理に `NODE_AUTH_TOKEN` / `NPM_TOKEN` を渡さない。
+`.github/workflows/cd.yml` は `github-rag-mcp` を `https://registry.npmjs.org` へ [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) で公開する。一つだけの `release` job が `contents: write`、`actions: read`、`issues: read`、`id-token: write` を持つ。この job は GitHub-hosted `ubuntu-latest` / Node 24 上で npm **11.19.1** を一時 runner に導入する（OIDC の最低条件は npm 11.5.1 / Node 22.14.0）。公開処理に `NODE_AUTH_TOKEN` / `NPM_TOKEN` を渡さない。tag に `-` を含む版は `next` の dist-tag で公開し、リリースは prerelease にする。それ以外は `latest` で公開し、リリースを Latest にする。
 
-npm package の trusted publisher は GitHub Actions / organization `Liplus-Project` / repository `github-rag-mcp` / workflow filename `cd.yml`、environment 名なし、直接の `npm publish` 許可に一致させる。package の repository URL は `git+https://github.com/Liplus-Project/github-rag-mcp.git`。所有者は 2026-10-30 JST に登録済みと報告したが、registry 側との一致は許可された実公開が成功するまで未検証である。
+npm package の trusted publisher は GitHub Actions / organization `Liplus-Project` / repository `github-rag-mcp` / workflow filename `cd.yml`、environment 名なし、直接の `npm publish` 許可に一致させる。公開するワークフローの名前は `cd.yml` のまま変えない。package の repository URL は `git+https://github.com/Liplus-Project/github-rag-mcp.git`。所有者は 2026-10-30 JST に登録済みと報告したが、registry 側との一致は許可された実公開が成功するまで未検証である。
 
-release の `published` event、metadata 同期、public 公開、prerelease の `next` / その他の `latest`、MCP Bundle 添付は維持する。workflow 検証、package dry-run、通常 CI は OIDC 認証を検証せず、package も公開しない。#256 は別途許可された release で OIDC 公開と配布物を確認するまで open（実装 PR merge 後は reopen）で残す。その成功後、他用途がないことを確認して初めて旧 repository secret の削除を検討する。この実装では secret を取得・差替え・削除しない。
+workflow 検証、package dry-run、通常 CI は OIDC 認証を検証せず、package も公開しない。#256 は別途許可された release で OIDC 公開と配布物を確認するまで open で残す。その成功後、他用途がないことを確認して初めて旧 repository secret の削除を検討する。この実装では secret を取得・差替え・削除しない。
 
 ## Troubleshooting
 

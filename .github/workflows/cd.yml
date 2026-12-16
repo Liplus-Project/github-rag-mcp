@@ -1,83 +1,72 @@
 name: CD
 
+# Started by hand after the acceptance check passes (#336). It builds nothing.
+# The candidate commit and the SHA-256 of the MCP Bundle and the npm tarball are
+# read from the acceptance result comment (format: docs/requirements/release-packaging.md
+# R-6), which must sit on an `acceptance` issue whose body names that same commit
+# as its current candidate. It takes that commit's push-to-main CI artifact
+# (`github-rag-mcp-packages-<commit>`), matches both files against the record, and
+# only then creates the release as a draft at that commit, attaches both files,
+# publishes the verified tarball to npm and publishes the release. Any missing or
+# mismatching piece fails the run with the reason and publishes nothing; there is
+# no fallback to a fresh build.
+#
+# Keep this file named cd.yml: npm Trusted Publishing for github-rag-mcp is
+# registered to this workflow filename.
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (v + canonical SemVer, no build metadata); must equal the version committed at the candidate"
+        required: true
+        type: string
+      acceptance_record:
+        description: "The acceptance result comment on the acceptance issue (its URL or id)"
+        required: true
+        type: string
+      summary:
+        description: "Release summary, placed before the generated notes (optional)"
+        required: false
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  build-mcpb:
+  release:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.release.tag_name }}
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-      - run: npm ci
-        working-directory: mcp-server
-      - name: Sync and verify all release metadata from tag
-        working-directory: mcp-server
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-        run: node ../scripts/sync-release-version.mjs "$TAG_NAME"
-      - run: npx mcpb pack
-        working-directory: mcp-server
-      - uses: actions/upload-artifact@v7
-        with:
-          name: mcpb
-          path: mcp-server/*.mcpb
-
-  attach-mcpb:
-    runs-on: ubuntu-latest
-    needs: build-mcpb
     permissions:
       contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: mcpb
-          path: dist
-      - name: Rename and upload mcpb to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event.release.tag_name }}
-        run: |
-          mv dist/mcp-server.mcpb dist/github-rag-mcp.mcpb
-          gh release upload "$TAG_NAME" dist/github-rag-mcp.mcpb --clobber --repo "${{ github.repository }}"
-
-  npm-publish:
-    permissions:
-      contents: read
+      actions: read
+      issues: read
       id-token: write
-    runs-on: ubuntu-latest
-    needs: build-mcpb
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+
       - name: Install OIDC-capable npm CLI
         run: |
           npm install --global npm@11.19.1
           npm --version
-      - run: npm ci
-        working-directory: mcp-server
-      - name: Sync and verify all release metadata from tag
-        working-directory: mcp-server
-        run: node ../scripts/sync-release-version.mjs "$TAG_NAME"
+
+      - name: Match the CI packages against the acceptance record, attach them and publish
         env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-      - name: Publish to npm
-        working-directory: mcp-server
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-        run: |
-          TAG="latest"
-          if echo "${TAG_NAME}" | grep -qE '[-]'; then
-            TAG="next"
-          fi
-          npm publish --access public --tag "$TAG"
+          TAG: ${{ inputs.tag }}
+          ACCEPTANCE_RECORD: ${{ inputs.acceptance_record }}
+          SUMMARY: ${{ inputs.summary }}
+        run: node scripts/release-verified.mjs
+
+      # The script deletes its own draft on failure; this catches a run that was
+      # cancelled or killed between creating the draft and publishing it.
+      - name: Delete a draft this run left
+        if: ${{ failure() || cancelled() }}
+        run: node scripts/release-verified.mjs cleanup

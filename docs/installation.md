@@ -502,12 +502,12 @@ Operational notes:
 
 ## Versioning and published artifacts
 
-Published bridge versions come from a **GitHub Release tag**, using `v` followed by canonical SemVer (for example `v0.12.0` or `v1.2.3-rc.1`). Committed versions are placeholders.
+The published bridge version is the version **committed** in `mcp-server/`, raised in a PR before the release. The release tag (`v` followed by canonical SemVer, for example `v0.13.0` or `v0.13.0-rc.1`, without `+` build metadata) must equal it. Nothing writes a version at publish. Requirement: [release-packaging](requirements/release-packaging.md).
 
-Both isolated packaging jobs in `.github/workflows/cd.yml` run the same command from `mcp-server/` before packing or publishing:
+To raise the version, run from the repository root in the release PR:
 
 ```sh
-node ../scripts/sync-release-version.mjs "$TAG_NAME"
+node scripts/sync-release-version.mjs v0.13.0
 ```
 
 The script validates the entire tag and all four metadata files before writing. It synchronizes only these fields, then re-reads the files and asserts that every field equals the tag without its `v` prefix:
@@ -519,19 +519,24 @@ The script validates the entire tag and all four metadata files before writing. 
 | `mcp-server/manifest.json` | `version` |
 | `mcp-server/server.json` | `version` and every `registryType: "npm"` package entry's `version` |
 
-Dependency versions, schema identifiers, Node requirements and non-npm registry entries are preserved. The private root package's Worker version is outside this contract. Invalid tags, unreadable/malformed metadata, missing version fields or mismatched on-disk output fail the job before its pack/publish step. Release asset upload remains unchanged; npm authentication follows the contract below.
+Dependency versions, schema identifiers, Node requirements and non-npm registry entries are preserved. The private root package's Worker version is outside this contract. Add `--check` to verify without writing; the CI `package` job runs `--check` with the version in `mcp-server/package.json` before packing, so the four files must agree on every commit.
 
-Add `--check` to verify already-generated metadata without writing. Local fixture regression coverage runs with `node --test scripts/sync-release-version.test.mjs` and in CI; it checks multiple versions, rejection before writes, field preservation, replay and the actual CD relative command.
+### Packages built by CI
 
-Working-tree placeholders may lag behind a release. Metadata **inside each published artifact** must agree with the tag; updating one file alone is insufficient. To inspect the published version, use the release tag or npm registry. This synchronization does not publish, create tags or deploy the Worker.
+On every push to main and pull request to main, the CI `package` job builds the npm tarball (`github-rag-mcp-<version>.tgz`) and the MCP Bundle (`github-rag-mcp.mcpb`) and keeps them as the artifact `github-rag-mcp-packages-<commit SHA>` (30 days for push-to-main runs, 7 days for pull request runs). The acceptance check runs on these files from the candidate commit's push-to-main run, and the release publishes the same files; nothing is rebuilt at publish.
 
+### Publishing a release
+
+`.github/workflows/cd.yml` is started by hand (workflow_dispatch) with the tag, the acceptance result comment and an optional summary. It reads the candidate commit and both SHA-256 values from the comment (format: [release-packaging R-6](requirements/release-packaging.md)), matches the CI artifact against them, and only then drafts the release at that commit, attaches both files, publishes the verified tarball to npm and publishes the release. Any mismatch publishes nothing and deletes the draft. If npm already holds the version with the same bytes (a re-run after the npm step succeeded), the npm publish is skipped; with other bytes, the run fails.
+
+<a id="npm-publishing-authentication"></a>
 ### npm publishing authentication
 
-`.github/workflows/cd.yml` publishes `github-rag-mcp` to `https://registry.npmjs.org` using [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). Only `npm-publish` has `contents: read` and `id-token: write`; the MCP Bundle jobs retain their existing permissions. This job runs on GitHub-hosted `ubuntu-latest` with Node 24 and installs npm **11.19.1** in the ephemeral runner (the OIDC minimum is npm 11.5.1 / Node 22.14.0). It passes no `NODE_AUTH_TOKEN` or `NPM_TOKEN` to publishing.
+`.github/workflows/cd.yml` publishes `github-rag-mcp` to `https://registry.npmjs.org` using [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). Its single `release` job has `contents: write`, `actions: read`, `issues: read` and `id-token: write`. It runs on GitHub-hosted `ubuntu-latest` with Node 24 and installs npm **11.19.1** in the ephemeral runner (the OIDC minimum is npm 11.5.1 / Node 22.14.0). It passes no `NODE_AUTH_TOKEN` or `NPM_TOKEN` to publishing. A tag containing `-` is published under the `next` dist-tag and marked prerelease; any other tag under `latest`, and the release becomes Latest.
 
-The npm package's trusted publisher must match GitHub Actions / organization `Liplus-Project` / repository `github-rag-mcp` / workflow filename `cd.yml`, with no environment name and direct `npm publish` allowed. The package repository URL is `git+https://github.com/Liplus-Project/github-rag-mcp.git`. The owner reported registering this publisher on 2026-10-30 JST; registry-side agreement remains unverified until an authorized real publish succeeds.
+The npm package's trusted publisher must match GitHub Actions / organization `Liplus-Project` / repository `github-rag-mcp` / workflow filename `cd.yml`, with no environment name and direct `npm publish` allowed. Keep the publishing workflow named `cd.yml`. The package repository URL is `git+https://github.com/Liplus-Project/github-rag-mcp.git`. The owner reported registering this publisher on 2026-10-30 JST; registry-side agreement remains unverified until an authorized real publish succeeds.
 
-The release `published` event, metadata synchronization, public access, prerelease tag `next` / other tag `latest`, and MCP Bundle attachment remain unchanged. Workflow validation, package dry-runs and normal CI do not verify OIDC authentication or publish a package. Issue #256 remains open (or is reopened after the implementation PR merges) until a separately authorized release verifies OIDC publication and the distributed artifacts. Only after that success, and after confirming no other use, may removal of the old repository secret be considered; this implementation does not retrieve, replace or delete it.
+Workflow validation, package dry-runs and normal CI do not verify OIDC authentication or publish a package. Issue #256 remains open until a separately authorized release verifies OIDC publication and the distributed artifacts. Only after that success, and after confirming no other use, may removal of the old repository secret be considered; this implementation does not retrieve, replace or delete it.
 
 ## Troubleshooting
 
