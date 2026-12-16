@@ -42,12 +42,12 @@ export function readInputs({ tag, record, summary }) {
   } catch {
     fail(`the tag is not v-prefixed canonical SemVer: "${tag}"`);
   }
+  if (version.includes("-")) fail(`the tag is a SemVer pre-release, which this workflow does not publish: "${tag}"`);
   if (version.includes("+")) fail(`the tag carries build metadata, which npm drops from the version: "${tag}"`);
   record = String(record ?? "").trim();
   const url = record.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+#issuecomment-(\d+)$/);
   const commentId = url ? url[2] : /^\d+$/.test(record) ? record : fail(`the acceptance record is neither a comment URL nor a comment id: "${record}"`);
-  const prerelease = version.includes("-");
-  return { tag, version, prerelease, commentId, commentRepo: url?.[1], summary: String(summary ?? "").trim() };
+  return { tag, version, commentId, commentRepo: url?.[1], summary: String(summary ?? "").trim() };
 }
 
 const RECORD_AUTHORS = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -157,7 +157,7 @@ export async function registryIntegrity(fetchImpl, version) {
  */
 export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir, log = console.log, registryChecks = 10, ...raw }) {
   const input = readInputs(raw);
-  const { tag, version, prerelease } = input;
+  const { tag, version } = input;
   const record = readRecord(gh, repo, input);
   const { commit } = record;
   log(`acceptance record: ${record.url ?? input.commentId} (issue #${record.issue}), commit ${commit}`);
@@ -217,7 +217,7 @@ export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir,
 
   // 5. Draft, attach, npm, then publish. A failure deletes the draft.
   const marker = join(workDir, "release-draft-id");
-  const draftArgs = ["api", "--method", "POST", `repos/${repo}/releases`, "-f", `tag_name=${tag}`, "-f", `target_commitish=${commit}`, "-f", `name=${tag}`, "-F", "draft=true", "-F", `prerelease=${prerelease}`, "-F", "generate_release_notes=true"];
+  const draftArgs = ["api", "--method", "POST", `repos/${repo}/releases`, "-f", `tag_name=${tag}`, "-f", `target_commitish=${commit}`, "-f", `name=${tag}`, "-F", "draft=true", "-F", "prerelease=false", "-F", "generate_release_notes=true"];
   if (input.summary) draftArgs.push("-f", `body=${input.summary}`);
   const created = JSON.parse(gh(draftArgs));
   writeFileSync(marker, String(created.id));
@@ -237,7 +237,7 @@ export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir,
     if (present) {
       log(`${PACKAGE}@${version} is already on npm with the verified tarball's integrity; not publishing it again`);
     } else {
-      npm(["publish", tarball.path, "--access", "public", "--tag", prerelease ? "next" : "latest"]);
+      npm(["publish", tarball.path, "--access", "public", "--tag", "latest"]);
       let seen = null;
       for (let check = 0; check < registryChecks && !seen; check++) {
         if (check) await sleep(6000);
@@ -248,10 +248,10 @@ export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir,
       log(`published ${PACKAGE}@${version} to npm`);
     }
 
-    const published = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repo}/releases/${created.id}`, "-F", "draft=false", "-f", `make_latest=${!prerelease}`]));
+    const published = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repo}/releases/${created.id}`, "-F", "draft=false", "-f", "make_latest=true"]));
     if (published.draft !== false) fail(`the release ${tag} is still a draft after publishing`);
     rmSync(marker, { force: true });
-    log(`published ${published.html_url ?? tag}${prerelease ? " as a prerelease" : " as Latest"}`);
+    log(`published ${published.html_url ?? tag} as Latest`);
     return published;
   } catch (error) {
     try {

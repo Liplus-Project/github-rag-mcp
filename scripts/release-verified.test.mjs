@@ -197,16 +197,8 @@ test('release-packaging R-5: matching packages go to a draft, then npm, then the
   assert.ok(order.find(args => args[0] === 'run').includes(`github-rag-mcp-packages-${COMMIT}`), 'the artifact of that commit');
 });
 
-test('release-packaging R-5: a SemVer pre-release goes to npm next and is published as a prerelease, not Latest', async () => {
-  const version = '0.13.0-rc.1';
-  const bytes = tgz({ 'package/package.json': packageJson({ version }) });
-  const name = `github-rag-mcp-${version}.tgz`;
-  const body = recordBody({ npm: `${name} ${sha256(bytes)}` });
-  const { error, order } = await run({ tag: `v${version}`, gh: { files: { [MCPB_NAME]: MCPB, [name]: bytes }, comment: { body, author_association: 'OWNER', issue_url: `https://api.github.com/repos/${REPO}/issues/700` } }, npm: { published: bytes } });
-  assert.equal(error, undefined);
-  assert.ok(order.find(args => kinds([args])[0] === 'draft').includes('prerelease=true'));
-  assert.deepEqual(order.find(args => args[0] === 'publish').slice(-2), ['--tag', 'next']);
-  assert.ok(order.at(-1).includes('make_latest=false'));
+test('release-packaging R-4: a SemVer pre-release tag is refused before anything is created or published', async () => {
+  await refusesEarly({ tag: 'v0.13.0-rc.1' }, /SemVer pre-release/);
 });
 
 test('release-packaging R-5: a re-run after npm already took the verified tarball does not publish it again', async () => {
