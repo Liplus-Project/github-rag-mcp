@@ -5,7 +5,7 @@ import { createRagMcpServer } from './mcp.js';
 import type { Env } from './types.js';
 import { z } from 'zod';
 import { TOOLS } from '../mcp-server/server/tools.js';
-import { memorySchemas, memoryResultSchema, memoryDescriptions } from './memory-contract.js';
+import { memorySchemas, memoryResultSchema, memoryDescriptions, MEMORY_INSTRUCTIONS, MEMORY_RECORDING_PROTOCOL } from './memory-contract.js';
 // Bridge artifact is tested as shipped, including nested bounds and output schemas.
 import { searchInputSchema, searchOutputSchema } from './search-contract.js';
 import searchMirror from '../mcp-server/server/search-schema.json';
@@ -19,6 +19,8 @@ describe('all memory tools Worker / bridge contract', () => {
       expect(tool.description).toBe(memoryDescriptions[name as keyof typeof memoryDescriptions]);
     }
     expect(mirror.tools).toHaveLength(3);
+    expect(mirror.instructions).toBe(MEMORY_INSTRUCTIONS);
+    expect((mirror as any).recording_protocol).toBe(MEMORY_RECORDING_PROTOCOL);
     expect(searchMirror.inputSchema).toEqual(z.toJSONSchema(searchInputSchema, { io: 'input' }));
     expect(searchMirror.outputSchema).toEqual(z.toJSONSchema(searchOutputSchema));
   });
@@ -42,6 +44,14 @@ describe('all memory tools Worker / bridge contract', () => {
     expect(search.inputSchema).toEqual(searchMirror.inputSchema);
     expect(search.outputSchema).toEqual(searchMirror.outputSchema);
     expect(search.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, openWorldHint: true });
+    expect(client.getInstructions()).toBe(MEMORY_INSTRUCTIONS);
+    expect(search.description!.startsWith(MEMORY_RECORDING_PROTOCOL + '\n')).toBe(true);
+    expect(TOOLS.find(t => t.name === 'search')!.description.startsWith(MEMORY_RECORDING_PROTOCOL + '\n')).toBe(true);
     await remote.reset();
+  });
+  it('leads the server instructions with when to search, leaving the recording protocol to the tool descriptions', () => {
+    expect(MEMORY_INSTRUCTIONS.startsWith('Search here before relying on memory of past judgment. Search when:')).toBe(true);
+    for (const moment of ['why something was decided or built', 'settled topic or design choice is being revisited', 'existing rule is challenged', 'before promoting an issue to ready', 'before asserting a past fact']) expect(MEMORY_INSTRUCTIONS).toContain(moment);
+    for (const protocolTerm of ['idempotency_key', 'record_outcome', 'memory_unavailable']) expect(MEMORY_INSTRUCTIONS).not.toContain(protocolTerm);
   });
 });

@@ -1,5 +1,5 @@
 import type { SavedEdge, SavedSource } from './memory.js';
-import { MEMORY_INSTRUCTIONS, memoryDescriptions, memorySchemas, memoryResultSchema } from './memory-contract.js';
+import { MEMORY_INSTRUCTIONS, MEMORY_RECORDING_PROTOCOL, memoryDescriptions, memorySchemas, memoryResultSchema } from './memory-contract.js';
 import { getMcpAuthContext } from 'agents/mcp/server';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Env } from './types.js';
@@ -113,4 +113,4 @@ export async function rememberResult(env: Env, payload: any, request: unknown) {
     return { ...payload, memory_recording: recording, trace_id: saved.trace_id, timestamp: saved.timestamp, memory_policy: saved.policy, feedback_available: true };
   } catch { return { ...payload, memory_unavailable: true, memory_error: 'memory_save_failed', feedback_available: false }; }
 }
-export { MEMORY_INSTRUCTIONS };
+export { MEMORY_INSTRUCTIONS, MEMORY_RECORDING_PROTOCOL };

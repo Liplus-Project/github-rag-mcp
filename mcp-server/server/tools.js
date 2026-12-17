@@ -18,7 +18,7 @@ export const TOOLS = [
     name: "search",
     title: "Search GitHub",
     description:
-      MEMORY_CONTRACT.instructions + "\n" + "Unified search across GitHub issues, PRs, releases, repository documentation, " +
+      MEMORY_CONTRACT.recording_protocol + "\n" + "Unified search across GitHub issues, PRs, releases, repository documentation, " +
       "GitHub Wiki pages, commit diffs, issue/PR top-level comments, PR reviews, and " +
       "PR inline review comments. Four modes, all derived from the parameter set: " +
       "(1) hybrid semantic search — dense BGE-M3 + sparse BM25 over D1 FTS5 fused via RRF, then re-scored " +
