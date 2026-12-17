@@ -33,7 +33,7 @@
  * `cloudflare:workers`, which keeps it loadable in the plain node test pool.
  */
 
-import { registerMemoryTools, rememberResult, memoryCall, hashReturnedContent, MEMORY_INSTRUCTIONS } from "./memory-api.js";
+import { registerMemoryTools, rememberResult, memoryCall, hashReturnedContent, MEMORY_INSTRUCTIONS, MEMORY_RECORDING_PROTOCOL } from "./memory-api.js";
 import { getMcpAuthContext } from "agents/mcp/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import { searchInputSchema, searchOutputSchema, INCLUDE_CONTENT_MAX_DOCS } from "./search-contract.js";
@@ -354,7 +354,7 @@ export function createRagMcpServer(env: Env): McpServer {
     {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
-        MEMORY_INSTRUCTIONS + "\n" + "Unified search across GitHub issues, PRs, releases, repository documentation, GitHub Wiki pages, " +
+        MEMORY_RECORDING_PROTOCOL + "\n" + "Unified search across GitHub issues, PRs, releases, repository documentation, GitHub Wiki pages, " +
         "commit diffs, issue/PR top-level comments, PR reviews, and PR inline review comments. " +
         "Four modes, all derived from the parameter set:\n" +
         "  1. Hybrid semantic search (default): dense BGE-M3 over Vectorize + sparse BM25 over D1 FTS5, " +
