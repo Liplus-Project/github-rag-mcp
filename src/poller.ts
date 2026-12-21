@@ -93,9 +93,10 @@ export const MAX_EMBEDDINGS_PER_RUN = 50;
  *  so the next cron continues from where it left off. */
 const MAX_PAGES_PER_RUN = 2;
 
-/** Maximum number of recent parent issues/PRs to fan out comment backfill over per repo.
- *  Keeps the API fan-out bounded on large, active repos so a single cron run
- *  does not exhaust the rate budget. Older parents are left to the next cron. */
+/** Number of parent issues/PRs the comment poller reads from the store per repo
+ *  per run, starting at its saved cursor. The fetch cap below is what bounds the
+ *  API fan-out; parents this run does not reach are taken up by the next run from
+ *  the cursor (issue #324). */
 const MAX_COMMENT_BACKFILL_PARENTS = 20;
 
 /** Maximum number of comment-level items embedded per repo per run.
@@ -137,7 +138,8 @@ const MAX_DOC_DELETIONS_PER_REPO_PER_RUN = 5;
  *  cron run. The GitHub Releases endpoint returns all recent releases in a
  *  single API call, so the GH-side fetch cost is fixed at 1; this bounds the
  *  per-release fan-out of one repo (issue #149). What the run as a whole may spend
- *  is `RunBudget`'s.
+ *  is `RunBudget`'s. A release change detection finds unchanged is not counted
+ *  (issue #324).
  *  Remaining releases are stored with empty bodyHash so the next cron run
  *  retries them (existing pattern in `pollReleases`).
  *
@@ -806,9 +808,11 @@ export async function pollReleases(
       break;
     }
 
-    // Enforce the per-repo upsert fan-out cap (issue #149). Each upsert call,
-    // even for an unchanged release that ends up skipped, consumes Store DO
-    // subrequests during change detection.
+    // Enforce the per-repo upsert fan-out cap (issue #149). Only a release that
+    // went past change detection counts: an unchanged one costs two Store DO
+    // calls and no embedding, which the run budget above already charges. Counting
+    // it let the unchanged head of the list fill the cap on every run, so the
+    // releases behind it were never reached (issue #324).
     if (upsertsIssued >= MAX_RELEASE_UPSERTS_PER_REPO_PER_RUN) {
       if (!upsertBudgetExhausted) {
         upsertBudgetExhausted = true;
@@ -841,7 +845,7 @@ export async function pollReleases(
     }
 
     // No embedding cap of its own on this surface: `embedded` can never exceed
-    // `upsertsIssued`, and the cap above stops the loop at
+    // `upsertsIssued` (every embedded release is counted there), and the cap above stops the loop at
     // MAX_RELEASE_UPSERTS_PER_REPO_PER_RUN (10), below MAX_EMBEDDINGS_PER_RUN
     // (50). A guard here used to exist and was unreachable by that relation;
     // issue #211 removed it, because an unreachable branch cannot be exercised by
@@ -849,12 +853,14 @@ export async function pollReleases(
     // hold below. Raise this cap past MAX_EMBEDDINGS_PER_RUN and an embedding
     // guard has to come back here, folded into `leftWorkBehind`. Same note in
     // `pollDocs`.
-    upsertsIssued++;
     const result = await processAndUpsertRelease(env, storeStub, repo, release);
 
     if (result.skippedUnchanged) {
       skipped++;
-    } else if (result.embedded) {
+      continue;
+    }
+    upsertsIssued++;
+    if (result.embedded) {
       embedded++;
     } else if (result.failed) {
       failed++;
@@ -2480,29 +2486,54 @@ async function fetchPRReviewComments(
  * + hash-based skip handle deduplication and noise).
  *
  * Embedding count is capped at MAX_COMMENTS_EMBEDDED_PER_REPO to stay within
- * Workers AI rate budgets. The surface stores no progress, so every run starts
- * again from the most recent parent: an item a budget cut off is read again, and
- * one already indexed costs no outbound request.
+ * Workers AI rate budgets.
+ *
+ * Progress is a cursor over the store's parents, newest-updated first, saved as
+ * an offset in the `comments:{repo}` watermark's `etag` column (issue #324). A run
+ * reads parents from the cursor on, and moves it past each parent whose fetches
+ * all ran; a parent a budget cut off mid-way is read again from its start on the
+ * next run, and an item already indexed costs no outbound request. When the list
+ * runs out the cursor returns to 0, so every parent is read once per lap. A parent
+ * whose fetch failed is passed all the same, and is retried on the next lap: held,
+ * a parent that fails on every attempt would stop the walk.
+ *
+ * An offset can drift as parents are updated or added, since that moves them to
+ * the front: the parent at the cursor slides back and is read twice, and none is
+ * skipped.
  */
-async function pollComments(
+export async function pollComments(
   repo: string,
   env: Env,
   storeStub: DurableObjectStub,
   budget: RunBudget,
 ): Promise<void> {
-  // Pull the most recent issues/PRs from the store; these are the most likely
-  // to have fresh comments. Limit keeps fan-out bounded on busy repos.
-  const recentResp = await storeStub.fetch(
-    new Request(
-      `http://store/issues?repo=${encodeURIComponent(repo)}&limit=${MAX_COMMENT_BACKFILL_PARENTS}`,
-    ),
-  );
-  if (!recentResp.ok) {
+  const cursorKey = `comments:${repo}`;
+  const cursorWm = await readWatermark(storeStub, cursorKey);
+  const savedOffset = Number.parseInt(cursorWm?.etag ?? "", 10);
+  let offset = Number.isFinite(savedOffset) && savedOffset > 0 ? savedOffset : 0;
+
+  const listParents = async (from: number): Promise<IssueRecord[] | null> => {
+    const resp = await storeStub.fetch(
+      new Request(
+        `http://store/issues?repo=${encodeURIComponent(repo)}` +
+          `&limit=${MAX_COMMENT_BACKFILL_PARENTS}&offset=${from}`,
+      ),
+    );
+    if (!resp.ok) return null;
+    return (await resp.json()) as IssueRecord[];
+  };
+
+  let parents = await listParents(offset);
+  // Past the end of the list (parents were removed, or the lap just closed):
+  // start the next lap now rather than spending a run on nothing.
+  if (parents && parents.length === 0 && offset > 0) {
+    offset = 0;
+    parents = await listParents(offset);
+  }
+  if (!parents) {
     console.warn(`pollComments: unable to list recent issues for ${repo}`);
     return;
   }
-
-  const parents = (await recentResp.json()) as IssueRecord[];
   if (parents.length === 0) {
     console.log(`${repo} comments: no parents to backfill`);
     return;
@@ -2528,6 +2559,17 @@ async function pollComments(
   const fetchBudget = (): boolean =>
     fetchesIssued < MAX_COMMENT_FETCHES_PER_REPO_PER_RUN && budget.fits(COMMENT_FETCH_COST);
 
+  /** Parents, from the cursor on, whose every fetch ran and whose every item was
+   *  offered to the pipeline. The cursor moves past these and no further. */
+  let parentsCompleted = 0;
+  /** Set when an embed cap cut a parent's item loop short. */
+  let cutShort = false;
+  const embedOrCut = (): boolean => {
+    if (embedBudget()) return true;
+    cutShort = true;
+    return false;
+  };
+
   for (const parent of parents) {
     if (!embedBudget()) break;
     if (!fetchBudget()) {
@@ -2545,7 +2587,7 @@ async function pollComments(
         budget,
       );
       for (const c of comments) {
-        if (!embedBudget()) break;
+        if (!embedOrCut()) break;
         const result = await ingestIssueComment(env, storeStub, repo, parent.number, c);
         if (result.embedded) commentsEmbedded++;
         else if (result.skippedUnchanged) commentsSkipped++;
@@ -2560,7 +2602,11 @@ async function pollComments(
     }
 
     // PR-only: review bodies + inline review comments
-    if (!isPullRequestRecord(parent)) continue;
+    if (!isPullRequestRecord(parent)) {
+      if (cutShort) break;
+      parentsCompleted++;
+      continue;
+    }
 
     if (!embedBudget()) break;
     if (!fetchBudget()) {
@@ -2577,7 +2623,7 @@ async function pollComments(
         budget,
       );
       for (const r of reviews) {
-        if (!embedBudget()) break;
+        if (!embedOrCut()) break;
         const result = await ingestPRReview(env, storeStub, repo, parent.number, r);
         if (result.embedded) reviewsEmbedded++;
         else if (result.skippedUnchanged) reviewsSkipped++;
@@ -2606,7 +2652,7 @@ async function pollComments(
         budget,
       );
       for (const rc of inline) {
-        if (!embedBudget()) break;
+        if (!embedOrCut()) break;
         const result = await ingestPRReviewComment(env, storeStub, repo, parent.number, rc);
         if (result.embedded) reviewCommentsEmbedded++;
         else if (result.skippedUnchanged) reviewCommentsSkipped++;
@@ -2619,7 +2665,16 @@ async function pollComments(
         err instanceof Error ? err.message : String(err),
       );
     }
+
+    if (cutShort) break;
+    parentsCompleted++;
   }
+
+  // Lap closed: every parent from the cursor to the end of the list was read.
+  const lapClosed =
+    parentsCompleted === parents.length && parents.length < MAX_COMMENT_BACKFILL_PARENTS;
+  const nextOffset = lapClosed ? 0 : offset + parentsCompleted;
+  await writeWatermark(storeStub, cursorKey, new Date().toISOString(), String(nextOffset));
 
   if (fetchBudgetExhausted) {
     console.warn(
@@ -2630,7 +2685,8 @@ async function pollComments(
   }
 
   console.log(
-    `${repo} comments: scanned ${parents.length} parents, ` +
+    `${repo} comments: read ${parentsCompleted} of ${parents.length} parents from offset ${offset} ` +
+      `(next ${nextOffset}${lapClosed ? ", lap closed" : ""}), ` +
       `fetches_issued=${fetchesIssued}/${MAX_COMMENT_FETCHES_PER_REPO_PER_RUN}, ` +
       `top-level [embedded=${commentsEmbedded}, skipped=${commentsSkipped}, filtered=${commentsFiltered}], ` +
       `reviews [embedded=${reviewsEmbedded}, skipped=${reviewsSkipped}, filtered=${reviewsFiltered}], ` +
@@ -2687,30 +2743,38 @@ async function fetchRepoCommits(
   return (await resp.json()) as GitHubCommitSummary[];
 }
 
-/** Read a watermark record by its namespaced key; returns null when absent. */
+/**
+ * Read a watermark record by its namespaced key; returns null when absent.
+ *
+ * `etag` is the record's second column. The surfaces read here store a cursor in
+ * it rather than an HTTP ETag: the backfill phase's boundary commit, and the
+ * comment poller's parent offset.
+ */
 async function readWatermark(
   storeStub: DurableObjectStub,
   key: string,
-): Promise<{ lastPolledAt: string } | null> {
+): Promise<{ lastPolledAt: string; etag?: string } | null> {
   const resp = await storeStub.fetch(
     new Request(`http://store/watermark?repo=${encodeURIComponent(key)}`),
   );
   if (!resp.ok) return null;
-  const wm = (await resp.json()) as { repo: string; lastPolledAt: string };
-  return { lastPolledAt: wm.lastPolledAt };
+  const wm = (await resp.json()) as { repo: string; lastPolledAt: string; etag?: string };
+  return { lastPolledAt: wm.lastPolledAt, etag: wm.etag || undefined };
 }
 
-/** Upsert a watermark record under the given namespaced key. */
+/** Upsert a watermark record under the given namespaced key. An omitted `etag`
+ *  clears the stored one. */
 async function writeWatermark(
   storeStub: DurableObjectStub,
   key: string,
   lastPolledAt: string,
+  etag?: string,
 ): Promise<void> {
   await storeStub.fetch(
     new Request("http://store/watermark", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ repo: key, lastPolledAt }),
+      body: JSON.stringify({ repo: key, lastPolledAt, etag }),
     }),
   );
 }
@@ -2847,29 +2911,34 @@ export function nextForwardDiffWatermark(
  * point are re-ingested next run, which is bounded by the per-run cap and
  * idempotent on (repo, commit_sha, file_path).
  *
+ * The returned `sha` is the commit the watermark now sits on. GitHub's `until` is
+ * inclusive, so that commit comes back at the top of the next run's list; the
+ * phase stores the SHA beside the date and skips it there (issue #324).
+ *
  * @param current   watermark the phase started from (`until` bound)
  * @param outcomes  commits in the order processed, newest-first
- * @returns the watermark to persist, or `undefined` to leave it unchanged
+ * @returns the watermark and its boundary commit to persist, or `undefined` to
+ *          leave both unchanged
  */
 export function nextBackfillDiffWatermark(
   current: string,
   outcomes: DiffCommitOutcome[],
-): string | undefined {
-  let lastGood: string | undefined;
+): { until: string; sha: string } | undefined {
+  let lastGood: DiffCommitOutcome | undefined;
   for (const o of outcomes) {
     // Stop at the first commit that is not proven ingested, and at any commit
     // we cannot place on the timeline (it cannot serve as an `until` bound).
     if (o.status !== "ok" || !o.date || Number.isNaN(Date.parse(o.date))) break;
-    lastGood = o.date;
+    lastGood = o;
   }
-  if (!lastGood) return undefined;
+  if (!lastGood?.date) return undefined;
 
   // Backfill only ever moves into older history.
   const currentTime = Date.parse(current);
-  if (!Number.isNaN(currentTime) && Date.parse(lastGood) > currentTime) {
+  if (!Number.isNaN(currentTime) && Date.parse(lastGood.date) > currentTime) {
     return undefined;
   }
-  return lastGood;
+  return { until: lastGood.date, sha: lastGood.sha };
 }
 
 /** Midpoint between two ISO timestamps; undefined when the span is degenerate. */
@@ -3026,7 +3095,13 @@ interface DiffPhaseStats {
   partial: number;
   /** Watermark did not advance this run (list failure, or an unprocessed commit at the boundary). */
   held: boolean;
+  /** Backward phase only: the walk has reached the end of history, so the phase
+   *  lists nothing more (issue #324). */
+  done?: boolean;
 }
+
+/** Prefix of the backfill cursor once the walk has reached the end of history. */
+const BACKFILL_DONE_PREFIX = "done:";
 
 /** Tally one commit outcome into a phase's counters. */
 function tallyDiffOutcome(stats: DiffPhaseStats, status: DiffCommitStatus): void {
@@ -3170,6 +3245,16 @@ async function runForwardDiffPhase(
  * across the contiguous successful prefix (newest-first), so a failed, partial or
  * deferred commit stays inside the next run's window instead of being stepped over.
  *
+ * `until` is inclusive, so the commit the watermark sits on is listed again on
+ * the next run. Its SHA is stored beside the watermark (the record's `etag`
+ * column) and that commit is skipped rather than ingested a second time. When a
+ * list comes back shorter than the page and every commit on it is ingested, no
+ * older commit remains: the cursor is marked done and later runs list nothing
+ * (issue #324). A root commit at the end of history ends the walk this way. A
+ * second root reached mid-history does not, because older commits still fill the
+ * page. `POST /admin/diff-watermark` rewrites the watermark without a cursor,
+ * which restarts the walk.
+ *
  * Gets its own `fileBudget` rather than sharing one with the forward phase, which
  * runs first: a repo whose forward window is busy would otherwise spend the whole
  * budget every run and the historical sweep would never advance again.
@@ -3190,16 +3275,24 @@ async function runBackfillDiffPhase(
     held: false,
   };
 
+  const bwdKey = `diffs_backfill:${repo}`;
+
   if (!budget.fits(LIST_COST)) {
     console.warn(`${repo} diffs: run budget reached — backward phase deferred to the next run.`);
     stats.held = true;
     return stats;
   }
 
-  const bwdKey = `diffs_backfill:${repo}`;
   const bwdWm = await readWatermark(storeStub, bwdKey);
+  // The end of history was reached on an earlier run: nothing older to list.
+  if (bwdWm?.etag?.startsWith(BACKFILL_DONE_PREFIX)) {
+    stats.done = true;
+    return stats;
+  }
   // First run: start walking backward from the current time.
   const until = bwdWm?.lastPolledAt ?? pollStartTime;
+  // The commit the watermark sits on, already ingested on an earlier run.
+  const boundarySha = bwdWm?.etag;
 
   let commits: GitHubCommitSummary[];
   try {
@@ -3221,6 +3314,7 @@ async function runBackfillDiffPhase(
   const outcomes: DiffCommitOutcome[] = [];
   let filesLeft = fileBudget;
   for (const summary of commits) {
+    if (summary.sha === boundarySha) continue;
     if (filesLeft <= 0 || !budget.fits(DIFF_COMMIT_COST)) {
       outcomes.push({
         sha: summary.sha,
@@ -3243,11 +3337,21 @@ async function runBackfillDiffPhase(
     tallyDiffOutcome(stats, outcome.status);
   }
 
-  // With 0 commits returned the repo's history is exhausted (or the token lost
-  // access); leaving the watermark alone avoids silently skipping a window.
+  // A page shorter than asked for holds every commit at or before `until`; once
+  // each of them is ingested (the boundary commit was, on an earlier run), the
+  // walk is over. With 0 commits returned nothing is known — an empty repo, or a
+  // rewritten history — so the watermark is left alone as before.
+  const exhausted =
+    commits.length > 0 &&
+    commits.length < MAX_DIFF_COMMITS_BACKWARD_PER_RUN &&
+    outcomes.every((o) => o.status === "ok");
   const next = nextBackfillDiffWatermark(until, outcomes);
-  if (next) {
-    await writeWatermark(storeStub, bwdKey, next);
+  if (exhausted) {
+    stats.done = true;
+    const last = next ?? { until, sha: boundarySha ?? commits[commits.length - 1].sha };
+    await writeWatermark(storeStub, bwdKey, last.until, `${BACKFILL_DONE_PREFIX}${last.sha}`);
+  } else if (next) {
+    await writeWatermark(storeStub, bwdKey, next.until, next.sha);
   } else {
     stats.held = true;
     if (outcomes.length > 0) {
@@ -3275,9 +3379,9 @@ async function runBackfillDiffPhase(
  * 2. **Backward** (historical backfill): fetch commits with
  *    `until=diffs_backfill:{repo} watermark` so the poller walks backward
  *    through the repo's history one tick at a time. The first run uses "now"
- *    as the initial until. When the repo's history is exhausted the API
- *    returns 0 commits and the watermark stops advancing — subsequent runs
- *    repeatedly return 0 commits, which is acceptable idle-state behavior.
+ *    as the initial until. The commit the watermark sits on is skipped on the
+ *    next run, and once history is exhausted the phase is marked done and
+ *    lists nothing more (issue #324).
  *
  * Both phases share one watermark invariant (issue #178): **a watermark never
  * moves past a commit that has not been successfully ingested.** A failed
@@ -3338,7 +3442,7 @@ export async function pollDiffs(
       `watermark=${fwd.held ? "held" : "advanced"}], ` +
       `backward [processed=${bwd.processed}, partial=${bwd.partial}, ` +
       `failed=${bwd.failed}, deferred=${bwd.deferred}, ` +
-      `watermark=${bwd.held ? "held" : "advanced"}]`,
+      `watermark=${bwd.done ? "done" : bwd.held ? "held" : "advanced"}]`,
   );
 }
 
