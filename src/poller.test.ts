@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Env } from "./types.js";
-import { INVOCATION_LIMITS } from "./run-budget.js";
+import { INVOCATION_LIMITS, RunBudget } from "./run-budget.js";
 import {
   MAX_EMBEDDING_INPUT_CHARS,
   TOKEN_OVERHEAD_PER_INPUT,
@@ -48,6 +48,7 @@ const {
   pollDiffs,
   pollRepo,
   pollReleases,
+  pollComments,
   nextForwardDiffWatermark,
   nextBackfillDiffWatermark,
   nextIssueWatermark,
@@ -401,7 +402,8 @@ describe("poller: nextBackfillDiffWatermark", () => {
       { sha: "a", date: "2026-07-01T03:00:00.000Z", status: "ok" },
       { sha: "b", date: "2026-07-01T02:00:00.000Z", status: "ok" },
     ]);
-    expect(next).toBe("2026-07-01T02:00:00.000Z");
+    // The boundary commit comes with it, so the next run can skip it (#324).
+    expect(next).toEqual({ until: "2026-07-01T02:00:00.000Z", sha: "b" });
   });
 
   it("freezes at the last success before a failure, keeping it in the next window", () => {
@@ -411,7 +413,7 @@ describe("poller: nextBackfillDiffWatermark", () => {
       { sha: "c", date: "2026-07-01T01:00:00.000Z", status: "ok" },
     ]);
     // `until=03:00` still covers the failed 02:00 commit on the next run.
-    expect(next).toBe("2026-07-01T03:00:00.000Z");
+    expect(next).toEqual({ until: "2026-07-01T03:00:00.000Z", sha: "a" });
   });
 
   it("leaves the watermark unchanged when the newest commit failed or none were seen", () => {
@@ -1136,5 +1138,157 @@ describe("poller: pollDiffs backfill watermark", () => {
 
     expect(attemptedShas()).toContain("b2");
     expect(watermarks.get(BACKFILL_KEY)).toBe("2026-06-01T01:00:00.000Z");
+  });
+});
+
+describe("poller: pollDiffs backfill end of history (#324)", () => {
+  it("fetches the root commit's detail once over two runs", async () => {
+    // The production shape: history ends at a root commit, and before #324 every
+    // run listed it again (`until` is inclusive) and ingested it again.
+    const { stub, etags } = makeStore({
+      [FORWARD_KEY]: "2026-07-01T00:00:00.000Z",
+    });
+    const { listQueries } = stubCommitList([commit("root", "2026-06-01T00:00:00.000Z")]);
+
+    await pollDiffs(REPO, env, stub);
+    await pollDiffs(REPO, env, stub);
+
+    expect(attemptedShas()).toEqual(["root"]);
+    expect(etags.get(BACKFILL_KEY)).toBe("done:root");
+    // The second run lists nothing for the backward phase.
+    expect(listQueries.filter((q) => q.until !== undefined && q.since === undefined)).toHaveLength(1);
+  });
+
+  it("skips the commit the watermark sits on instead of ingesting it again", async () => {
+    // Six commits against a backward page of five: the first run stops on c2.
+    const commits = [
+      commit("c6", "2026-06-01T06:00:00.000Z"),
+      commit("c5", "2026-06-01T05:00:00.000Z"),
+      commit("c4", "2026-06-01T04:00:00.000Z"),
+      commit("c3", "2026-06-01T03:00:00.000Z"),
+      commit("c2", "2026-06-01T02:00:00.000Z"),
+      commit("c1", "2026-06-01T01:00:00.000Z"),
+    ];
+    const { stub, watermarks, etags } = makeStore({
+      [FORWARD_KEY]: "2026-07-01T00:00:00.000Z",
+    });
+    stubCommitList(commits);
+
+    await pollDiffs(REPO, env, stub);
+    expect(attemptedShas()).toEqual(["c6", "c5", "c4", "c3", "c2"]);
+    expect(watermarks.get(BACKFILL_KEY)).toBe("2026-06-01T02:00:00.000Z");
+    expect(etags.get(BACKFILL_KEY)).toBe("c2");
+
+    fetchCommitDetailMock.mockClear();
+    await pollDiffs(REPO, env, stub);
+
+    // c2 comes back at the top of the list (`until` is inclusive) and is skipped.
+    expect(attemptedShas()).toEqual(["c1"]);
+    expect(etags.get(BACKFILL_KEY)).toBe("done:c1");
+  });
+
+  it("does not mark the walk done while a commit on a short page is not ingested", async () => {
+    const { stub, etags } = makeStore({
+      [FORWARD_KEY]: "2026-07-01T00:00:00.000Z",
+    });
+    stubCommitList([commit("root", "2026-06-01T00:00:00.000Z")]);
+    fetchCommitDetailMock.mockImplementation(async () => {
+      throw new Error("simulated detail fetch failure");
+    });
+
+    await pollDiffs(REPO, env, stub);
+
+    expect(etags.get(BACKFILL_KEY)).toBeUndefined();
+  });
+});
+
+describe("poller: pollComments parent cursor (#324)", () => {
+  /** `n` issue parents, newest-updated first — the order the store lists them in. */
+  const parentSeries = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      repo: REPO,
+      number: i + 1,
+      type: "issue",
+      updatedAt: new Date(Date.UTC(2026, 6, 1, 0, n - i)).toISOString(),
+    }));
+
+  function makeCommentStore(parents: ReturnType<typeof parentSeries>) {
+    const base = makeStore();
+    const stub = {
+      async fetch(request: Request): Promise<Response> {
+        const url = new URL(request.url);
+        if (request.method === "GET" && url.pathname === "/issues") {
+          const limit = Number(url.searchParams.get("limit") ?? "100");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          return Response.json(parents.slice(offset, offset + limit));
+        }
+        return base.stub.fetch(request);
+      },
+    };
+    return { ...base, stub: stub as unknown as DurableObjectStub };
+  }
+
+  /** Stub GitHub's comment endpoints; record which parent each fetch read. */
+  function stubCommentFetches() {
+    const fetchedParents: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const match = /\/issues\/(\d+)\/comments/.exec(String(input));
+        if (match) fetchedParents.push(Number(match[1]));
+        return new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    return { fetchedParents };
+  }
+
+  it("reaches every parent over two runs when they need more than one run's fetches", async () => {
+    // 15 parents at one fetch each, against a per-run cap of 10 fetches.
+    const { stub } = makeCommentStore(parentSeries(15));
+    const { fetchedParents } = stubCommentFetches();
+
+    await pollComments(REPO, env, stub, new RunBudget());
+    expect(fetchedParents).toHaveLength(10);
+    await pollComments(REPO, env, stub, new RunBudget());
+
+    expect([...new Set(fetchedParents)].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 15 }, (_, i) => i + 1),
+    );
+  });
+
+  it("starts the next lap from the newest parent once the list is read through", async () => {
+    const { stub, etags } = makeCommentStore(parentSeries(15));
+    const { fetchedParents } = stubCommentFetches();
+
+    await pollComments(REPO, env, stub, new RunBudget());
+    await pollComments(REPO, env, stub, new RunBudget());
+    expect(etags.get(`comments:${REPO}`)).toBe("0");
+
+    fetchedParents.length = 0;
+    await pollComments(REPO, env, stub, new RunBudget());
+    expect(fetchedParents[0]).toBe(1);
+  });
+});
+
+describe("poller: pollReleases unchanged releases and the upsert cap (#324)", () => {
+  it("processes the release behind ten unchanged ones in the same run", async () => {
+    const releases = Array.from({ length: 11 }, (_, i) => fakeRelease(`v1.0.${i}`));
+    const { stub, releaseUpserts } = makeStore();
+    stubReleaseList(releases);
+    processAndUpsertReleaseMock.mockImplementation(
+      async (_env: unknown, _stub: unknown, _repo: string, release: { tag_name: string }) =>
+        release.tag_name === "v1.0.10"
+          ? { embedded: true, skippedUnchanged: false, metadataUpdated: false, failed: false }
+          : { embedded: false, skippedUnchanged: true, metadataUpdated: false, failed: false },
+    );
+
+    await pollReleases(REPO, env, stub);
+
+    expect(attemptedReleases()).toContain("v1.0.10");
+    // Nothing was pushed past the cap and marked for retry.
+    expect(releaseUpserts).toEqual([]);
   });
 });
