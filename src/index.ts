@@ -49,7 +49,8 @@ import { RunBudget } from "./run-budget.js";
 import { handleWebhook } from "./webhook.js";
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
 import { createRagMcpServer } from "./mcp.js";
-import { indexWikiEdges } from "./graph.js";
+import { backfillIssueEdges, indexWikiEdges } from "./graph.js";
+import { MAX_EMBEDDING_INPUT_CHARS } from "./pipeline/embedding.js";
 import { backfillNatSegments } from "./fts.js";
 import {
   DEFAULT_PURGE_LIMIT,
@@ -192,11 +193,14 @@ const innerHandler: ExportedHandler<Env> = {
       });
     }
 
-    // -- Admin: backfill graph edges for a repo's already-indexed wiki pages --
+    // -- Admin: backfill graph edges for a repo's already-indexed items --
     // POST /admin/backfill-edges?repo=owner/repo  (requires GITHUB_TOKEN header)
     // Re-extracts mention edges from each wiki_doc row's stored content (no GitHub
     // refetch) and writes them to doc_edges. One-off after deploy; live indexing
     // keeps edges current thereafter.
+    // POST /admin/backfill-edges?repo=owner/repo&kind=issue[&cursor=N][&limit=N]
+    // does the same for related-issue edges from the stored issue / PR bodies
+    // (issue #307), one batch per call: pass `nextCursor` back until `done`.
     if (request.method === "POST" && url.pathname === "/admin/backfill-edges") {
       const authHeader = request.headers.get("GITHUB_TOKEN");
       if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
@@ -206,6 +210,50 @@ const innerHandler: ExportedHandler<Env> = {
       const repo = url.searchParams.get("repo");
       if (!repo) {
         return new Response("missing repo query parameter", { status: 400 });
+      }
+
+      const kind = url.searchParams.get("kind") ?? "wiki";
+      if (kind !== "wiki" && kind !== "issue") {
+        return new Response("kind must be wiki or issue", { status: 400 });
+      }
+
+      if (kind === "issue") {
+        const rawCursor = url.searchParams.get("cursor");
+        const cursor = rawCursor === null ? 0 : Number(rawCursor);
+        if (!Number.isInteger(cursor) || cursor < 0) {
+          return new Response("cursor must be a non-negative integer", { status: 400 });
+        }
+        // One D1 batch per item, so the batch size bounds the call's subrequests.
+        const rawLimit = url.searchParams.get("limit");
+        const limit = rawLimit === null ? 50 : Number(rawLimit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+          return new Response("limit must be an integer in 1..200", { status: 400 });
+        }
+        try {
+          const result = await backfillIssueEdges(env.DB_FTS, repo, {
+            cursor,
+            limit,
+            maxChars: MAX_EMBEDDING_INPUT_CHARS,
+          });
+          return new Response(
+            JSON.stringify({
+              repo,
+              kind,
+              cursor,
+              limit,
+              ...result,
+              done: result.nextCursor === null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        } catch (err) {
+          return new Response(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : String(err),
+            }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          );
+        }
       }
 
       let pages = 0;

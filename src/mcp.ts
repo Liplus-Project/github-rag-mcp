@@ -54,7 +54,7 @@ import {
   type FtsFilter,
 } from "./fts.js";
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
-import { queryNeighbors, getDocsByVectorIds, issueSlug, type GraphNeighbor } from "./graph.js";
+import { queryNeighbors, getDocsByVectorIds, graphSeeds, issueSlug, type GraphNeighbor } from "./graph.js";
 import { runScan, type ScanRow } from "./scan.js";
 import {
   fetchStoredContent,
@@ -1189,7 +1189,14 @@ export function createRagMcpServer(env: Env): McpServer {
       let memoryIncomplete = retrievalIncomplete;
       if (graphExpand && filtered.length > 0) {
         try {
-          const seedIds = filtered.map((f) => f.vectorId);
+          // A comment / review row also seeds its issue / PR (issue #307):
+          // related-issue edges are keyed on the item, not on its comments.
+          const { seeds: seedIds, parentNames } = await graphSeeds(
+            filtered.map((f) => {
+              const r = resolveRow(payload.get(f.vectorId));
+              return { vectorId: f.vectorId, type: r.type, repo: r.repo, number: r.number };
+            }),
+          );
           const seedSet = new Set(seedIds);
           const neighbors = await queryNeighbors(env.DB_FTS, seedIds, {
             hops: graphHops,
@@ -1207,7 +1214,8 @@ export function createRagMcpServer(env: Env): McpServer {
               env.DB_FTS,
               fresh.flatMap((n) => n.pathNodes ?? [n.vectorId]),
             );
-            const slugOf = (vid: string): string => graphSourceName(payload.get(vid), vid);
+            const slugOf = (vid: string): string =>
+              parentNames.get(vid) ?? graphSourceName(payload.get(vid), vid);
             for (const n of fresh) {
               const row = enrich.get(n.vectorId);
               if (!row) continue; // dangling edge (target not indexed) — skip
