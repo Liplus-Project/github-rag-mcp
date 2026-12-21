@@ -1,7 +1,15 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { env, applyD1Migrations } from "cloudflare:test";
 import { upsertFtsRow, type FtsUpsertRow } from "./fts.js";
-import { deleteEdgesForVector, getDocsByVectorIds, indexIssueEdges, queryNeighbors, upsertEdges } from "./graph.js";
+import {
+  backfillIssueEdges,
+  deleteEdgesForVector,
+  getDocsByVectorIds,
+  graphSeeds,
+  indexIssueEdges,
+  queryNeighbors,
+  upsertEdges,
+} from "./graph.js";
 import { vectorId, wikiDocVectorId } from "./pipeline/vector-id.js";
 
 /**
@@ -144,5 +152,117 @@ describe("indexIssueEdges: related-issue edges in doc_edges (#305)", () => {
     await indexIssueEdges(env.DB_FTS, repo, 1, "");
 
     expect((await edgeRows(wsrc)).map((r) => [r.dst_slug, r.edge_kind])).toEqual([["page-b", "mention"]]);
+  });
+});
+
+describe("backfillIssueEdges: related-issue edges for items indexed before #305 (#307)", () => {
+  const edgeRows = (src: string) =>
+    env.DB_FTS.prepare("SELECT dst_slug, edge_kind FROM doc_edges WHERE src_vector_id = ? ORDER BY dst_slug")
+      .bind(src)
+      .all<{ dst_slug: string; edge_kind: string }>()
+      .then((r) => (r.results ?? []).map((x) => [x.dst_slug, x.edge_kind]));
+  const indexItem = async (
+    repo: string,
+    number: number,
+    content: string,
+    type: FtsUpsertRow["type"] = "issue",
+  ) =>
+    upsertFtsRow(
+      env.DB_FTS,
+      mkRow({ vectorId: await vectorId(repo, number), type, repo, number, content }),
+    );
+
+  it("rebuilds edges from the stored body of issues and PRs, batch by batch", async () => {
+    const repo = "t/backfill-issue-edges";
+    await indexItem(repo, 1, "Title one\n\n## Related Issues\n- similar: #2 — x");
+    await indexItem(repo, 2, "Title two\n\nbody without a section");
+    await indexItem(repo, 3, "Title three\n\n## Related Issues\n- depends-on: t/other#9 — y", "pull_request");
+    // Not an item: never read, even with a section in its text.
+    await upsertFtsRow(
+      env.DB_FTS,
+      mkRow({ vectorId: "ic:backfill-issue-edges", type: "issue_comment", repo, number: 1, content: "## Related Issues\n- similar: #5" }),
+    );
+
+    const first = await backfillIssueEdges(env.DB_FTS, repo, { limit: 2, maxChars: 8000 });
+    expect(first).toMatchObject({ scanned: 2, processed: 2, edgesWritten: 1, truncatedSkipped: 0 });
+    expect(first.nextCursor).not.toBeNull();
+    const second = await backfillIssueEdges(env.DB_FTS, repo, { cursor: first.nextCursor!, limit: 2, maxChars: 8000 });
+    expect(second).toMatchObject({ scanned: 1, processed: 1, edgesWritten: 1, nextCursor: null });
+
+    expect(await edgeRows(await vectorId(repo, 1))).toEqual([[`${repo}#2`, "similar"]]);
+    expect(await edgeRows(await vectorId(repo, 2))).toEqual([]);
+    expect(await edgeRows(await vectorId(repo, 3))).toEqual([["t/other#9", "depends-on"]]);
+    expect(await edgeRows("ic:backfill-issue-edges")).toEqual([]);
+
+    // Restartable: a second pass over the same bodies yields the same edges.
+    await backfillIssueEdges(env.DB_FTS, repo, { limit: 200, maxChars: 8000 });
+    expect(await edgeRows(await vectorId(repo, 1))).toEqual([[`${repo}#2`, "similar"]]);
+  });
+
+  it("does not read the title line as the body", async () => {
+    const repo = "t/backfill-issue-edges-title";
+    await indexItem(repo, 1, "## Related Issues\n\n- similar: #2");
+    // Title "## Related Issues" is the first line; the body starts after it with
+    // a bare list line, which is outside any section.
+    expect(await backfillIssueEdges(env.DB_FTS, repo, { maxChars: 8000 })).toMatchObject({ processed: 1, edgesWritten: 0 });
+  });
+
+  it("leaves a truncated item's edges alone instead of rebuilding them from a cut body", async () => {
+    const repo = "t/backfill-issue-edges-cut";
+    // Live path wrote the edge from the full body; the index only holds the cut text.
+    await indexIssueEdges(env.DB_FTS, repo, 1, "long body\n## Related Issues\n- similar: #2");
+    await indexItem(repo, 1, "Title\n\n" + "x".repeat(40));
+
+    const r = await backfillIssueEdges(env.DB_FTS, repo, { maxChars: 40 });
+    expect(r).toMatchObject({ scanned: 1, processed: 0, truncatedSkipped: 1 });
+    expect(await edgeRows(await vectorId(repo, 1))).toEqual([[`${repo}#2`, "similar"]]);
+  });
+
+  it("skips a row stored under another vector ID than the item's current one", async () => {
+    const repo = "t/backfill-issue-edges-legacy";
+    await upsertFtsRow(
+      env.DB_FTS,
+      mkRow({ vectorId: "legacy:backfill-1", type: "issue", repo, number: 1, content: "T\n\n## Related Issues\n- similar: #2" }),
+    );
+    expect(await backfillIssueEdges(env.DB_FTS, repo, { maxChars: 8000 })).toMatchObject({ scanned: 1, processed: 0 });
+    expect(await edgeRows(await vectorId(repo, 1))).toEqual([]);
+  });
+});
+
+describe("graphSeeds: a comment / review result also seeds its issue (#307)", () => {
+  it("reaches the issue's related-issue edges when the top result is a comment", async () => {
+    const repo = "t/graph-seed-comment";
+    await indexIssueEdges(env.DB_FTS, repo, 10, "## Related Issues\n- depends-on: #11 — x");
+    const issueVid = await vectorId(repo, 10);
+
+    // Seeding the comment alone reaches nothing: edges are keyed on the issue.
+    expect(await queryNeighbors(env.DB_FTS, ["ic:graph-seed-comment"], { repo })).toEqual([]);
+
+    const { seeds, parentNames } = await graphSeeds([
+      { vectorId: "ic:graph-seed-comment", type: "issue_comment", repo, number: 10 },
+    ]);
+    expect(seeds).toEqual(["ic:graph-seed-comment", issueVid]);
+    expect(parentNames.get(issueVid)).toBe(`${repo}#10`);
+
+    const neighbors = await queryNeighbors(env.DB_FTS, seeds, { repo });
+    // The edge target comes back; the added issue itself is a seed, not a neighbor.
+    expect(neighbors.map((n) => n.vectorId)).toEqual([await vectorId(repo, 11)]);
+    expect(neighbors[0].fromVectorId).toBe(issueVid);
+  });
+
+  it("adds each parent once, names none already in the results, and adds none for non-comment rows", async () => {
+    const repo = "t/graph-seed-dedupe";
+    const issueVid = await vectorId(repo, 3);
+    const { seeds, parentNames } = await graphSeeds([
+      { vectorId: issueVid, type: "issue", repo, number: 3 },
+      { vectorId: "ic:a", type: "issue_comment", repo, number: 3 },
+      { vectorId: "pv:b", type: "pr_review", repo, number: 4 },
+      { vectorId: "pc:c", type: "pr_review_comment", repo, number: 4 },
+      { vectorId: "w:d", type: "wiki_doc", repo, number: 0 },
+      { vectorId: "d:e", type: "doc", repo, number: 0 },
+    ]);
+    const prVid = await vectorId(repo, 4);
+    expect(seeds).toEqual([issueVid, "ic:a", "pv:b", "pc:c", "w:d", "d:e", prVid]);
+    expect([...parentNames]).toEqual([[prVid, `${repo}#4`]]);
   });
 });

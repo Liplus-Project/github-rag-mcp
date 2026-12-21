@@ -290,6 +290,125 @@ export async function indexIssueEdges(
   return edges.length;
 }
 
+/** Result of one `backfillIssueEdges` batch. */
+export interface IssueEdgeBackfillResult {
+  /** issue / PR rows read in this batch (current vector-ID generation or not). */
+  scanned: number;
+  /** items whose edges were rebuilt from the stored body. */
+  processed: number;
+  /** edges written across the processed items. */
+  edgesWritten: number;
+  /**
+   * Items left untouched because the stored text was cut at the embedding input
+   * cap: a `## Related Issues` section past the cut is not in the index, and the
+   * delete-then-insert would tear down edges the live path wrote from the full body.
+   */
+  truncatedSkipped: number;
+  /** rowid to pass back as `cursor`, or null when the repository is exhausted. */
+  nextCursor: number | null;
+}
+
+/**
+ * Rebuild related-issue edges for one batch of a repository's already-indexed
+ * issues / PRs from the body text the index stores (no GitHub refetch). Items
+ * indexed before issue #305 carry no edges until their body next changes; this
+ * fills them in.
+ *
+ * Progress is a plain `search_docs.rowid` cursor, so the walk is resumable and
+ * restartable: the per-item write is the same delete-then-insert the live paths
+ * run, so re-running it over the same body yields the same edges.
+ *
+ * Stored text is `title + "\n\n" + body` (`prepareEmbeddingInput`); the body is
+ * read after the first blank line. A row whose text reached `maxChars` was
+ * truncated and is skipped (see `truncatedSkipped`). A row under a vector ID
+ * other than `vectorId(repo, number)` is not the current generation and is
+ * skipped too: edges are keyed on the current ID.
+ */
+export async function backfillIssueEdges(
+  db: D1Database,
+  repo: string,
+  opts: { cursor?: number; limit?: number; maxChars: number },
+): Promise<IssueEdgeBackfillResult> {
+  const cursor = opts.cursor ?? 0;
+  const limit = Math.max(1, Math.min(200, opts.limit ?? 50));
+  const res = await db
+    .prepare(
+      `SELECT rowid AS rid, vector_id, number, content
+         FROM search_docs
+        WHERE repo = ? AND type IN ('issue', 'pull_request') AND rowid > ?
+        ORDER BY rowid
+        LIMIT ?`,
+    )
+    .bind(repo, cursor, limit)
+    .all<{ rid: number; vector_id: string; number: number; content: string }>();
+  const rows = res.results ?? [];
+
+  const out: IssueEdgeBackfillResult = {
+    scanned: rows.length,
+    processed: 0,
+    edgesWritten: 0,
+    truncatedSkipped: 0,
+    nextCursor: rows.length === limit ? Number(rows[rows.length - 1].rid) : null,
+  };
+  for (const r of rows) {
+    const number = Number(r.number ?? 0);
+    if (!Number.isSafeInteger(number) || number <= 0) continue;
+    if (String(r.vector_id ?? "") !== (await vectorId(repo, number))) continue;
+    const content = String(r.content ?? "");
+    if (content.length >= opts.maxChars) {
+      out.truncatedSkipped++;
+      continue;
+    }
+    const sep = content.indexOf("\n\n");
+    const body = sep === -1 ? "" : content.slice(sep + 2);
+    out.edgesWritten += await indexIssueEdges(db, repo, number, body);
+    out.processed++;
+  }
+  return out;
+}
+
+/** One result row, as far as graph seeding reads it. */
+export interface GraphSeedRow {
+  vectorId: string;
+  type: string;
+  repo: string;
+  number: number;
+}
+
+/** Row types that hang off an issue / PR rather than being one. */
+const ITEM_CHILD_TYPES = new Set(["issue_comment", "pr_review", "pr_review_comment"]);
+
+/**
+ * Seed vector IDs for graph traversal from the keyword-axis results.
+ *
+ * Related-issue edges are keyed on the issue / PR vector ID, so a comment or
+ * review row seeding as itself reaches none of them. Each such row therefore also
+ * seeds its parent item's `vectorId(repo, number)`. The parent is a seed, so
+ * `queryNeighbors` does not return it as a neighbor. `parentNames` names each
+ * added parent (`owner/repo#n`) for `graph_from`, since the parent is usually not
+ * a row of the result set.
+ */
+export async function graphSeeds(
+  rows: GraphSeedRow[],
+): Promise<{ seeds: string[]; parentNames: Map<string, string> }> {
+  const seeds: string[] = [];
+  const seen = new Set<string>();
+  const parentNames = new Map<string, string>();
+  const add = (id: string): boolean => {
+    if (id.length === 0 || seen.has(id)) return false;
+    seen.add(id);
+    seeds.push(id);
+    return true;
+  };
+  for (const r of rows) add(r.vectorId);
+  for (const r of rows) {
+    if (!ITEM_CHILD_TYPES.has(r.type) || !r.repo || !(r.number > 0)) continue;
+    const parent = await vectorId(r.repo, r.number);
+    if (add(parent)) parentNames.set(parent, issueSlug(r.repo, r.number));
+  }
+  return { seeds, parentNames };
+}
+
 /** Remove every edge touching a vector ID (as src or dst). For delete fan-out. */
 export async function deleteEdgesForVector(
   db: D1Database,
