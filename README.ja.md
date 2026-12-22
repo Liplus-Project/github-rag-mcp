@@ -114,7 +114,7 @@ GitHub の issue / pull request / release / documentation / **GitHub Wiki page**
 パラメータ集合から、以下の 4 モードが導かれます。
 
 1. **ハイブリッド意味検索 (既定)** — dense BGE-M3 (Vectorize) + sparse BM25 (D1 FTS5) を Reciprocal Rank Fusion (RRF, k=60) で合成し、`@cf/baai/bge-reranker-base` cross-encoder で rerank。自然言語 `query` を渡します。
-2. **時系列 activity scan** — `query` を省略または空にし、`sort` を `"updated_desc"` / `"created_desc"` に設定します。`since` / `until` を併用して窓を絞れます。従来の `list_recent_activity` を置き換えます。`[since, until)` の窓は索引側で適用されるので、窓に行があればどれだけ古い窓でも返ります。窓が 1 ページに収まらないときは応答に `truncated: true` が付き、「該当なし」と「読み切れていない」を区別できます。同じ `since` のまま、応答の `next_until` を次の `until` にして、`null` になるまで遡ってください（`created_desc` では遡れず、常に `null` です）。
+2. **時系列 activity scan** — `query` を省略または空にし、`sort` を `"updated_desc"` / `"created_desc"` に設定します。`since` / `until` を併用して窓を絞れます。従来の `list_recent_activity` を置き換えます。`[since, until)` の窓は索引側で適用されるので、窓に行があればどれだけ古い窓でも返ります。窓が 1 ページに収まらないときは応答に `truncated: true` が付き、「該当なし」と「読み切れていない」を区別できます。同じ条件に、応答の `next_cursor` を `cursor` として足し、`null` になるまで遡ってください（`created_desc` では遡れず、常に `null` です）。`incomplete: true` は読めなかった取得元があることを示します。このとき `next_cursor` は `null` なので、同じ呼び出しをやり直してください。
 3. **doc 本文取得** — `include_content: true` を指定すると、`type="doc"` 結果の本文が GitHub contents API 経由で取得され、該当行の `content` フィールドに inline されます。API fan-out を抑えるため先頭の数件に絞られます。従来の `get_doc_content` を置き換えます。
 4. **保存済み本文の取得** — `vector_ids`（先行する結果が持つ `vector_id`）を渡します。索引済みの全 type がその行の本文を返します——doc だけでなく issue / PR / comment / review / release / diff も対象です。`search` であたりを付けたあと本文を読むための `gh` / grep の一往復が不要になります。D1 から返すので GitHub API は呼びません。返る文字列が何であって何でないかは下記「保存済み本文の取得」を参照してください。
 
@@ -145,6 +145,7 @@ bot (`sender.login` が `[bot]` で終わる) と trim 後 10 文字未満の bo
 | `sort` | `"relevance"` / `"updated_desc"` / `"created_desc"` | 並び順。query ありの既定は `relevance`、query なしの既定は `updated_desc`。時系列指定は ranker score を上書きします。 |
 | `since` | ISO 8601 文字列 | `updated_at >= since` の結果だけを残します。scan モードの既定は `until` の 7 日前 (`until` 省略時は現在の 7 日前)。 |
 | `until` | ISO 8601 文字列 | `updated_at < until` の結果だけを残します。 |
+| `cursor` | string | scan モード専用。前のページの `next_cursor` を、ほかは同じ条件のまま渡すと、次のページを読みます。読めない値と、`query` / `vector_ids` / `sort: "created_desc"` との併用はエラーになります。 |
 | `include_content` | boolean | 上位 doc 結果に本文を inline する (既定 `false`)。 |
 | `vector_ids` | string[] | 保存済み本文の取得。読み出す行の `vector_id`、1 回あたり最大 50 件。他モードより優先され、指定時は `query` / `sort` と全 filter が無視されます。下記「保存済み本文の取得」参照。 |
 | `graph_expand` | boolean | opt-in の GraphRAG 拡張（search モードのみ）。`true` のとき fusion 後の上位結果を seed に関係グラフ（D1 `doc_edges`。wiki の Decision-Structure ページ間の mention エッジと、Issue / PR 本文の `## Related Issues` 行から作る型付きエッジ。型は関係ラベル）を辿り、関連 wiki ページと Issue を `graph_hop` / `graph_from` 付きで別配列 `graph_results` として返す（下記「検索の 2 軸」参照）。既定 `false` は標準ハイブリッドの順位を保つ（グラフ未参照）。trace metadata は追加される。 |

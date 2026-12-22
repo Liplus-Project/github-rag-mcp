@@ -372,7 +372,7 @@ Durable Object + SQLite は次の structured record を保持する。
 - `search` の時系列 activity scan（query が空または省略された場合）
 - semantic search hit の enrichment
 
-**recency window.** `/recent*` 系 endpoint は、各 surface 自身の timestamp 列（`updated_at` / `published_at` / `commit_date`）に対する半開区間 `[since, until)` を新しい順・最大 `limit` 件で読む。両端とも SQL の条件である。`until` を返り値側で後置フィルタすると古い窓に到達できない——cap が先に最新側を取り、フィルタがそれを全部落とすため、数千行ある窓でも 0 件に見える（issue #194）。endpoint あたりの cap は subrequest / D1 読み取り予算の境界として維持するが、これは「窓を置き換える」ものではなく「窓の中を打ち切る」ものになった。
+**recency window.** `/recent*` 系 endpoint は、各 surface 自身の timestamp 列（`updated_at` / `published_at` / `commit_date`）に対する半開区間 `[since, until)` を新しい順・最大 `limit` 件で読む。同じ時刻の行は主キーの順に並べ、`after` で指した行の後ろから読み続けられる。両端とも SQL の条件である。`until` を返り値側で後置フィルタすると古い窓に到達できない——cap が先に最新側を取り、フィルタがそれを全部落とすため、数千行ある窓でも 0 件に見える（issue #194）。endpoint あたりの cap は subrequest / D1 読み取り予算の境界として維持するが、これは「窓を置き換える」ものではなく「窓の中を打ち切る」ものになった。
 
 ### 8. Graph Index（opt-in, D1 `doc_edges`）
 
@@ -539,6 +539,7 @@ Parameters:
 - `sort` optional — `relevance` / `updated_desc` / `created_desc`（省略時は search mode で `relevance`、scan mode で `updated_desc`）
 - `include_content` optional — doc / wiki_doc の live 本文を inline（既定 false）
 - `since` / `until` optional — 半開区間 `[since, until)` の時間窓
+- `cursor` optional — scan mode で、前の応答の `next_cursor`。次のページを読む
 - `vector_ids` optional — 保存済み本文の取得。下記参照
 
 Returns:
@@ -562,7 +563,7 @@ Returns:
 
 scan mode は候補行がゼロで取得元がすべて完了した場合だけ `repo` の存在を確認する。時間・type・path 等の条件を外し、structured store の全8テーブルを確認し、`search_docs` は使わない。窓外や別 type にだけ存在する repo は `filters_unmatched: []` となる。プローブ失敗や不正な応答では不一致を追加しない。scan mode で `path_prefix` の不一致は検出しない。
 
-scan mode も同じ実体の行を 1 件に畳み、`top_k` を実体数で数える。top-level には `truncated` と `next_until` を追加する。`truncated` は、窓が応答に載せた以上の行を持つとき true になる（endpoint が cap 一杯まで返した、merge 後の行が 1 ページで畳む `min(top_k * 5, 100)` 行で切れた、または merge 後の実体数が `top_k` を超えた）。これが「該当なし」と「読み切れていない」を呼び出し側に区別させる: `next_until` を次の `until` にして、`null` になるまで遡ればよい（`created_desc` では遡れず、常に `null`）。両者を区別できない欠損調査ツールは、存在しない欠損を報告し実在する取り込みを見落とす——#178 の再検証で 1 日に 2 度踏んだ誤りがこれである。
+scan mode も同じ実体の行を 1 件に畳み、`top_k` を実体数で数える。top-level には `truncated` と `next_cursor` を追加する。`truncated` は、窓が応答に載せた以上の行を持つとき true になる（endpoint が cap 一杯まで返した、merge 後の行が 1 ページで畳む `min(top_k * 5, 100)` 行で切れた、または merge 後の実体数が `top_k` を超えた）。これが「該当なし」と「読み切れていない」を呼び出し側に区別させる: 同じ条件に、`next_cursor` を `cursor` として足し、`null` になるまで遡ればよい（`created_desc` では遡れず、常に `null`）。取得元の 1 つを読めなかった応答は `incomplete: true` と `next_cursor: null` になるので、同じ呼び出しをやり直す。両者を区別できない欠損調査ツールは、存在しない欠損を報告し実在する取り込みを見落とす——#178 の再検証で 1 日に 2 度踏んだ誤りがこれである。
 
 **保存済み本文の取得（`vector_ids`）.** 先行する結果が持つ `vector_id` を渡すと、索引がその行について既に保持している本文を返す。対象は索引済みの全 type——`issue` / `pull_request` / `issue_comment` / `pr_review` / `pr_review_comment` / `release` / `diff` / `doc` / `wiki_doc`。従来は `doc` と `wiki_doc` にしか本文を返す経路が無く、`search` であたりを付けたあと本文を読むには `gh` や grep での一往復が必要だった。本文は D1 から読む。GitHub API を新たに叩かず、subrequest も増えない。
 

@@ -154,6 +154,7 @@ describe("worker <-> bridge stateless contract", () => {
     expect(Object.keys(props).sort()).toEqual(
       [
         "assignee",
+        "cursor",
         "doc_context",
         "fusion",
         "graph_expand",
