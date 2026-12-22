@@ -138,6 +138,10 @@ export async function upsertEdges(
 /**
  * Convenience: extract + upsert mention edges for one wiki page. Called from the
  * ingest pipeline right after the page is written to Vectorize + FTS5.
+ *
+ * `wikiSlugs` are the pages the wiki lists now. The indexed pages alone would
+ * miss a mention of a page the walk has not reached yet, and an unchanged source
+ * page is not indexed again once the target arrives (issue #354).
  */
 export async function indexWikiEdges(
   db: D1Database,
@@ -145,11 +149,67 @@ export async function indexWikiEdges(
   srcSlug: string,
   srcVectorId: string,
   content: string,
+  wikiSlugs: string[],
 ): Promise<number> {
-  const known = await knownWikiSlugs(db, repo);
+  const known = [...(await knownWikiSlugs(db, repo)), ...wikiSlugs];
   const edges = await extractMentionEdges(repo, srcSlug, content, known);
   await upsertEdges(db, srcVectorId, repo, srcSlug, edges);
   return edges.length;
+}
+
+/** Result of `backfillWikiEdges`. */
+export interface WikiEdgeBackfillResult {
+  /** pages whose edges were rebuilt from the stored body. */
+  wikiPagesProcessed: number;
+  /** edges written across the processed pages. */
+  edgesWritten: number;
+  /** pages left untouched because the stored text was cut (see `IssueEdgeBackfillResult`). */
+  truncatedSkipped: number;
+}
+
+/**
+ * Rebuild the mention edges of every indexed wiki page of a repository from the
+ * text the index stores (no GitHub refetch).
+ *
+ * The wiki's own page list is not at hand here, so a target that is not indexed
+ * is known only from the edges already recorded; such an edge survives as long as
+ * the body still mentions it.
+ */
+export async function backfillWikiEdges(
+  db: D1Database,
+  repo: string,
+  opts: { maxChars: number },
+): Promise<WikiEdgeBackfillResult> {
+  const pages = await db
+    .prepare(
+      `SELECT vector_id, doc_path, content FROM search_docs WHERE type = 'wiki_doc' AND repo = ?`,
+    )
+    .bind(repo)
+    .all<{ vector_id: string; doc_path: string; content: string }>();
+  const recorded = await db
+    .prepare(`SELECT DISTINCT dst_slug FROM doc_edges WHERE repo = ? AND edge_kind = 'mention'`)
+    .bind(repo)
+    .all<{ dst_slug: string }>();
+  const recordedSlugs = (recorded.results ?? []).map((r) => String(r.dst_slug ?? ""));
+
+  const out: WikiEdgeBackfillResult = { wikiPagesProcessed: 0, edgesWritten: 0, truncatedSkipped: 0 };
+  for (const page of pages.results ?? []) {
+    const content = String(page.content ?? "");
+    if (content.length >= opts.maxChars) {
+      out.truncatedSkipped++;
+      continue;
+    }
+    out.edgesWritten += await indexWikiEdges(
+      db,
+      repo,
+      String(page.doc_path ?? ""),
+      String(page.vector_id ?? ""),
+      content,
+      recordedSlugs,
+    );
+    out.wikiPagesProcessed++;
+  }
+  return out;
 }
 
 /**

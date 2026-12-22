@@ -6,7 +6,7 @@ Pull back structurally close judgments even when no terms match — mentions bet
 
 ## Requirements
 
-- **R-1 Mention edges** — When a Wiki page is indexed, a known Wiki slug of the same repository appearing in its body creates a `mention` edge from the page to that slug's page. The edge is recorded even if the target is not yet indexed. Extraction is plain string matching.
+- **R-1 Mention edges** — When a Wiki page is indexed, a known Wiki slug of the same repository (a page the Wiki lists, or an indexed one) appearing in its body creates a `mention` edge from the page to that slug's page. The edge is recorded even if the target is not yet indexed. Extraction is plain string matching.
 - **R-2 Relation edges** — When an issue / PR body is embedded, the edges leaving that item are replaced by what the body declares.
   - The range is from the `## Related Issues` heading to the next heading; code fences inside are not read.
   - Each line of the form `- <relation>: <owner/repo>#<n> — ...` or `- <relation>: #<n> — ...` is one edge. The relations are exactly `similar`, `previously-solved`, `failed-approach`, `supersedes` and `depends-on`; other words, and lines where the target does not come first after the colon, create no edge.
@@ -16,7 +16,7 @@ Pull back structurally close judgments even when no terms match — mentions bet
 - **R-4 Off by default** — `graph_expand` defaults to `false`; then the graph is not read and the response has no `graph_results`.
 - **R-5 Axis separation** — With `true`, candidates reached through relations are not mixed into `results` but returned in a separate `graph_results` array, ordered by `graph_hop` ascending. Each entry carries identity fields, `graph_hop`, `graph_from` (the seed: `owner/repo#n` for an issue / PR, the page slug for a Wiki page) and `graph_path` (the kind of each step), and no score fields. `count` counts the keyword axis and `graph_neighbors` the relationship axis. The tool description explains how to read candidates on both axes, keyword only, and relationship only.
 - **R-6 Issue / PR entries** — An issue / PR entry in `graph_results` carries `url` = `https://github.com/<owner/repo>/issues/<n>` and `title` = the title saved in the structured store (`owner/repo#n` when absent or unreadable). A title lookup failure does not fail the search.
-- **R-7 Rebuilding edges** — `POST /admin/backfill-edges?repo=owner/repo` rebuilds mention edges in bulk from the indexed Wiki bodies, without re-reading GitHub. With `kind=issue` it rebuilds relation edges from the indexed issue / PR bodies the same way, one batch per call (`cursor` / `limit`, default 50, at most 200; pass the returned `nextCursor` back until `done`). An item whose indexed text was cut at the embedding input cap keeps its edges untouched and is counted in `truncatedSkipped`. Re-running over the same bodies yields the same edges.
+- **R-7 Rebuilding edges** — `POST /admin/backfill-edges?repo=owner/repo` rebuilds mention edges in bulk from the indexed Wiki bodies, without re-reading GitHub. With `kind=issue` it rebuilds relation edges from the indexed issue / PR bodies the same way, one batch per call (`cursor` / `limit`, default 50, at most 200; pass the returned `nextCursor` back until `done`). An item or Wiki page whose indexed text was cut at the embedding input cap keeps its edges untouched and is counted in `truncatedSkipped`. The Wiki's page list is not re-read, so targets not indexed are matched against the body only when already recorded. Re-running over the same bodies yields the same edges.
 
 ## Scope
 
@@ -26,26 +26,26 @@ Pull back structurally close judgments even when no terms match — mentions bet
 
 ## Pass conditions
 
-- **R-1** — Each known slug appearing in the body yields one `mention` edge to the target's vector ID. Part of a longer slug, the page itself, an unknown slug and a page of another repository yield none. Indexing the page again replaces its edges. The model is used for the embedding only.
+- **R-1** — Each known slug appearing in the body yields one `mention` edge to the target's vector ID. Part of a longer slug, the page itself, an unknown slug and a page of another repository yield none. A page the Wiki lists gets one even before it is indexed. Indexing the page again replaces its edges. The model is used for the embedding only.
 - **R-2** — All five relation labels are read with same-repository and cross-repository targets. Lines outside the section, after the next heading, inside code fences, with unknown words, non-list lines and self-references produce no edges. Editing the body replaces the edges; removing the section removes them. After deletion no edge remains in either direction. Wiki mention edges are untouched by relation-edge rewrites.
   - On failure: when an edge write fails, the item's ingestion still succeeds.
 - **R-3** — Relations can be walked with their kinds at 1 and 2 hops. When the top result is a comment on an issue that has edges, the edge targets appear in `graph_results` and the issue itself does not.
 - **R-4** — A `graph_expand: false` response has no `graph_results`, and `results` is the same as with `true`. The graph table is not read. Leaving `graph_expand` out behaves the same.
 - **R-5** — Relationship-axis entries carry no score and carry their seed and hop distance. The keyword / relationship split and the triage rule appear in the contract and description.
 - **R-6** — Issue / PR entries carry an openable URL and `owner/repo#n`; Wiki entries carry URL, path and title. An entry without a path takes the vector ID as its title.
-- **R-7** — Issue and PR bodies yield their relation edges across batches; other row types are not read; the title line is not read as body; a truncated item's existing edges stay; a second run yields the same edges. The Wiki rebuild restores missing edges and drops ones the body does not state, calls neither GitHub nor the model, and touches no other repository.
+- **R-7** — Issue and PR bodies yield their relation edges across batches; other row types are not read; the title line is not read as body; a truncated item's existing edges stay; a second run yields the same edges. The Wiki rebuild restores missing edges and drops ones the body does not state, keeps an edge to a page not indexed while the body mentions it, leaves a long page whose text was cut alone, calls neither GitHub nor the model, and touches no other repository.
 
 ## Verification
 
 CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
-- **R-1** — `src/graph-wiki.workers.test.ts` "wiki mention edges at indexing". Edges to targets not yet indexed are not recorded, which contradicts the requirement ([#354](https://github.com/Liplus-Project/github-rag-mcp/issues/354)).
+- **R-1** — `src/graph-wiki.workers.test.ts` "wiki mention edges at indexing".
 - **R-2** — `src/graph.test.ts`, every test. `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind", "replaces the edges on a body edit and clears them when the section is gone", "deleteEdgesForVector removes both the item's own edges and the edges pointing at it", "leaves wiki mention edges alone: the two writers never share a source vector ID". `src/poller.test.ts` "rebuilds edges for embedded items only, from the fetched body", "does not let a failed edge write fail the item". Webhook side: [Webhook ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/webhook-ingestion.md) R-9.
 - **R-3** — `src/graph.workers.test.ts` "writes one typed edge per line and traverses them with the relation as path kind", "reaches the issue's related-issue edges when the top result is a comment", "adds each parent once, names none already in the results, and adds none for non-comment rows". Two hops: `src/memory-e2e.workers.test.ts` "issue Related Issues edges: url/title/graph_from, confirmed cross-repository two-hop path, rolled_back".
 - **R-4** — `src/graph-wiki.workers.test.ts` "graph_expand off".
 - **R-5** — `src/mcp-stateless-contract.test.ts` "publishes the keyword / relationship axis split with its triage rule", "carries no ranker score of any kind", "keeps origin and hop distance as the axis's own ordering context".
 - **R-6** — `src/mcp-stateless-contract.test.ts` "gives an issue / PR row an openable url and its owner/repo#n name", "resolves the wiki surface: url, path field, title", "falls back to the vector id as title when the row carries no path", "inlines content only when the caller asked for it".
-- **R-7** — `src/graph.workers.test.ts` "rebuilds edges from the stored body of issues and PRs, batch by batch", "does not read the title line as the body", "leaves a truncated item's edges alone instead of rebuilding them from a cut body", "skips a row stored under another vector ID than the item's current one". Wiki rebuild: `src/graph-wiki.workers.test.ts` "/admin/backfill-edges for the wiki". Long Wiki pages losing edges on a rebuild is tracked in [#354](https://github.com/Liplus-Project/github-rag-mcp/issues/354).
+- **R-7** — `src/graph.workers.test.ts` "rebuilds edges from the stored body of issues and PRs, batch by batch", "does not read the title line as the body", "leaves a truncated item's edges alone instead of rebuilding them from a cut body", "skips a row stored under another vector ID than the item's current one". Wiki rebuild: `src/graph-wiki.workers.test.ts` "/admin/backfill-edges for the wiki".
 
 ## Implementation
 

@@ -2209,6 +2209,7 @@ export async function pollWiki(
       page.slug,
       fetched.extension,
       fetched.content,
+      Array.from(currentSlugs),
     );
 
     if (result.embedded) {

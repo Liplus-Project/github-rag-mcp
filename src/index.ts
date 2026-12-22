@@ -49,7 +49,7 @@ import { RunBudget } from "./run-budget.js";
 import { handleWebhook } from "./webhook.js";
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
 import { createRagMcpServer } from "./mcp.js";
-import { backfillIssueEdges, indexWikiEdges } from "./graph.js";
+import { backfillIssueEdges, backfillWikiEdges } from "./graph.js";
 import { MAX_EMBEDDING_INPUT_CHARS } from "./pipeline/embedding.js";
 import { backfillNatSegments } from "./fts.js";
 import {
@@ -256,26 +256,14 @@ const innerHandler: ExportedHandler<Env> = {
         }
       }
 
-      let pages = 0;
-      let edges = 0;
       try {
-        const rows = await env.DB_FTS
-          .prepare(
-            `SELECT vector_id, doc_path, content FROM search_docs WHERE type = 'wiki_doc' AND repo = ?`,
-          )
-          .bind(repo)
-          .all<{ vector_id: string; doc_path: string; content: string }>();
-        for (const r of rows.results ?? []) {
-          const n = await indexWikiEdges(
-            env.DB_FTS,
-            repo,
-            String(r.doc_path ?? ""),
-            String(r.vector_id ?? ""),
-            String(r.content ?? ""),
-          );
-          pages++;
-          edges += n;
-        }
+        const result = await backfillWikiEdges(env.DB_FTS, repo, {
+          maxChars: MAX_EMBEDDING_INPUT_CHARS,
+        });
+        return new Response(JSON.stringify({ repo, ...result }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       } catch (err) {
         return new Response(
           JSON.stringify({
@@ -284,11 +272,6 @@ const innerHandler: ExportedHandler<Env> = {
           { status: 500, headers: { "Content-Type": "application/json" } },
         );
       }
-
-      return new Response(
-        JSON.stringify({ repo, wikiPagesProcessed: pages, edgesWritten: edges }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
     }
 
     // -- Admin: re-segment the natural-language FTS rows (one batch per call) --
