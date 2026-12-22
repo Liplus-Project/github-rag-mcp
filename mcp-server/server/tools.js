@@ -45,7 +45,8 @@ export const TOOLS = [
       "Results are aggregated per underlying entity: a file's doc row and its commit diffs are one result, " +
       "an issue or PR and its comments / reviews are one result. top_k therefore counts distinct entities, " +
       "and a result that absorbed others carries same_entity { count, others[] } with links to them. " +
-      "Every result row — and every same_entity.others entry — carries vector_id, the handle mode 4 takes. " +
+      "In search mode every row of results — and every same_entity.others entry — carries vector_id, the handle mode 4 takes; " +
+      "rows of a stored-content fetch carry it too, and activity-scan rows carry none. " +
       "It is a handle for reaching a row you just found, not a durable identifier: the id scheme has been " +
       "migrated before and may be again, so do not store one for later use. " +
       "Two retrieval axes are reported separately, never fused into one ranking. results is the keyword axis " +

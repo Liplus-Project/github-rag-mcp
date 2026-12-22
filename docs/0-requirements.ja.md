@@ -536,7 +536,7 @@ Parameters:
 - `top_k` optional
 - `fusion` optional — `rrf` (default) / `dense_only` / `sparse_only`
 - `rerank` optional — `true` (default) / `false`
-- `sort` optional — `relevance` / `updated_desc` / `created_desc`（省略時は search mode で `relevance`、scan mode で `updated_desc`）
+- `sort` optional — `relevance` / `updated_desc` / `created_desc`（省略時は search mode で `relevance`、scan mode で `updated_desc`）。空でない `query` があるときの `created_desc` は更新時刻で並ぶ
 - `include_content` optional — doc / wiki_doc の live 本文を inline（既定 false）
 - `since` / `until` optional — 半開区間 `[since, until)` の時間窓
 - `cursor` optional — scan mode で、前の応答の `next_cursor`。次のページを読む
@@ -545,7 +545,7 @@ Parameters:
 Returns:
 
 - repository、type、state、labels、milestone、assignees、URL、RRF fused score を含む ranked match
-- 全 result（および `same_entity.others` の各要素）に `vector_id` — その行の索引キーであり、`vector_ids` が取る取っ手
+- search mode の全 result（および `same_entity.others` の各要素）に `vector_id` — その行の索引キーであり、`vector_ids` が取る取っ手。scan mode の行は持たない
 - 追加 debug フィールド: `dense_score`、`sparse_score`、`dense_rank`、`sparse_rank`、`rerank_score`（rerank 無効時または fallback 時は null）
 - 同一実体の他の行を吸収した結果には `same_entity`（Entity Aggregation 参照）。`top_k` は行数ではなく実体数で数える
 - top-level metadata: `fusion`、`dense_candidates`、`sparse_candidates`、`rerank_requested`、`rerank_applied`、`filters_unmatched`

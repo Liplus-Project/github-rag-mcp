@@ -541,7 +541,7 @@ Parameters:
 - `top_k` optional
 - `fusion` optional — `rrf` (default) / `dense_only` / `sparse_only`
 - `rerank` optional — `true` (default) / `false`
-- `sort` optional — `relevance` / `updated_desc` / `created_desc` (default: `relevance` in search mode, `updated_desc` in scan mode)
+- `sort` optional — `relevance` / `updated_desc` / `created_desc` (default: `relevance` in search mode, `updated_desc` in scan mode). With a nonempty `query`, `created_desc` orders by update time
 - `include_content` optional — inline live doc / wiki_doc content (default false)
 - `since` / `until` optional — half-open time window `[since, until)`
 - `cursor` optional — in scan mode, the `next_cursor` of the previous response; reads the page after it
@@ -550,7 +550,7 @@ Parameters:
 Returns:
 
 - ranked matches with repository, type, state, labels, milestone, assignees, URL, and RRF fused `score`
-- `vector_id` on every result (and on every `same_entity.others` entry) — the row's index key and the handle `vector_ids` takes
+- `vector_id` on every search-mode result (and on every `same_entity.others` entry) — the row's index key and the handle `vector_ids` takes. Scan-mode rows carry none
 - additional debug fields per result: `dense_score`, `sparse_score`, `dense_rank`, `sparse_rank`, `rerank_score` (null when rerank disabled or when graceful fallback engaged)
 - `same_entity` on results that absorbed other rows of the same entity (see Entity Aggregation); `top_k` counts entities, not rows
 - top-level metadata: `fusion`, `dense_candidates`, `sparse_candidates`, `rerank_requested`, `rerank_applied`, `filters_unmatched`

@@ -197,6 +197,7 @@ describe("worker <-> bridge stateless contract", () => {
 
     expect(description).toContain("vector_ids");
     expect(description).toMatch(/no GitHub API call/i);
+    expect(description).toMatch(/activity-scan rows carry none/);
 
     const vectorIds = (
       search.inputSchema as { properties?: Record<string, { description?: string }> }

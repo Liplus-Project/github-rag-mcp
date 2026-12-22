@@ -370,7 +370,7 @@ export function createRagMcpServer(env: Env): McpServer {
         "so repeat that same call instead of ending there. created_desc cannot be walked: next_cursor is null.\n" +
         "  3. Doc content fetch: pass include_content: true to inline the raw file content of top doc and wiki_doc results " +
         "(docs via GitHub Contents API, wiki_docs via raw.githubusercontent.com/wiki; capped at the first few rows of each).\n" +
-        "  4. Stored-content fetch: pass vector_ids (the vector_id values carried by earlier results) to read back the " +
+        "  4. Stored-content fetch: pass vector_ids (the vector_id values carried by earlier search-mode results) to read back the " +
         "body text the index holds for those exact rows — the way to read an issue / PR / comment / review / release / " +
         "diff body without a second round trip to GitHub. Served from D1, so it makes no GitHub API call; what it " +
         "returns is the indexed copy of the body, truncated at " +
@@ -396,7 +396,8 @@ export function createRagMcpServer(env: Env): McpServer {
         "Among diff and doc rows only, when those rows hold more than one distinct updated_at, each such row (representative or others entry) carries recency: " +
         "\"superseded\" = a newer diff/doc row of the same entity is in the pool, \"latest\" = the newest such row in the pool. Issues, PRs, comments and reviews never carry recency. " +
         "Absent recency is not a claim of being latest, and recency never affects ranking or scores.\n" +
-        "Every result row — and every same_entity.others entry — carries vector_id, the handle mode 4 takes. " +
+        "In search mode every row of results — and every same_entity.others entry — carries vector_id, the handle mode 4 takes; " +
+        "rows of a stored-content fetch carry it too, and activity-scan rows carry none. " +
         "It is a handle for reaching a row you just found, not a durable identifier: the id scheme has been " +
         "migrated before and may be again, so do not store one for later use.\n" +
         "Two retrieval axes are reported separately, never fused into one ranking. results is the keyword axis " +

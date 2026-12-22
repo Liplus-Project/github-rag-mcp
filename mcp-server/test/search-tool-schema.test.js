@@ -71,6 +71,13 @@ test("vector_ids description states provenance, ceiling, and partial success", (
   assert.match(param.description, /not a durable identifier/);
 });
 
+// gh#375: a caller reading these texts has no other way to learn that scan rows
+// have no handle, or that created_desc falls back to update time with a query.
+test("descriptions state where vector_id is absent and what created_desc orders by", () => {
+  assert.match(search.description, /activity-scan rows carry none/);
+  assert.match(search.inputSchema.properties.sort.description, /with a query it orders by updated_at/);
+});
+
 test("repo description states the full-slug exact match and the unmatched-filter signal", () => {
   const repoParam = search?.inputSchema?.properties?.repo;
   assert.ok(repoParam, "repo param is present in the mirrored schema");

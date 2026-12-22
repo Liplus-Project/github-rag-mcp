@@ -16,6 +16,7 @@ Whether the agent asks in natural language, by identifier or by number, pull bac
 - **R-8 Returned fields** — Each result carries repository, type, state, labels, milestone, assignees, URL, fused score, `vector_id`, and `dense_score`, `sparse_score`, `dense_rank`, `sparse_rank`, `rerank_score`. The top level carries `fusion`, `dense_candidates`, `sparse_candidates`, `rerank_requested`, `rerank_applied` and `filters_unmatched`. A doc's URL encodes each path segment, so it points at that doc even when the path contains `#`, `?`, `%` or a space; `doc_path` is returned as the original path. A release's URL encodes its tag the same way, keeping any `/` in the tag as a separator.
 - **R-9 Unmatched filters** — `repo` is an exact full-slug (`owner/repo`) match. Only when there are zero candidates is an existence check run: if the given repository has no indexed row, `repo` is listed in `filters_unmatched`; if the repository exists but holds no doc under `path_prefix`, `path_prefix` is listed. `filters_unmatched` is always present, and `[]` means no mismatch was confirmed. When the check itself fails, nothing is listed.
 - **R-10 Doc path prefix** — `path_prefix` is accepted only with `type: "doc"`. It is a repository-relative directory ending in `/`, containing no leading `/`, backslash, NUL, empty segment, or `.` / `..`, and at most 64 UTF-8 bytes. Invalid values are rejected. The match includes only paths starting with that prefix, not sibling directories.
+- **R-11 Time order** — With `sort` `updated_desc` or `created_desc`, results are ordered by update time, newest first, instead of by score. The index holds no creation time, so `created_desc` also orders by update time, and the description of `sort` says so. Only the [Activity scan](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/activity-scan.md) orders by creation time.
 
 ## Scope
 
@@ -35,6 +36,7 @@ Whether the agent asks in natural language, by identifier or by number, pull bac
 - **R-9** — A nonexistent repository or a short repository name gets `filters_unmatched: ["repo"]`; a genuine zero-hit search on an existing repository gets `[]`. With candidates present, no check read happens. When the repository is unmatched, `path_prefix` is not blamed.
   - On failure: when the check read fails, the result is `[]` and no mismatch is asserted.
 - **R-10** — `docs/` is accepted; `docs`, `/docs/` and `docs/../x/` are rejected, and a `type` other than `doc` cannot use it. The 64-byte check counts UTF-8 bytes, not JavaScript characters. `docs-old/` is outside the `docs/` range.
+- **R-11** — With a `query`, both `updated_desc` and `created_desc` return the newest update first, not the score order. The description of `sort` states that `created_desc` with a `query` orders by update time.
 
 ## Verification
 
@@ -50,6 +52,7 @@ CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/
 - **R-8** — `src/mcp-stateless-contract.test.ts` "publishes the full search schema over the modern wire". URL encoding: `src/hybrid-search.workers.test.ts` "encodes #, ?, % and a space in a doc's link and leaves doc_path as stored". Release URLs: "encodes # and % in a release's link, keeping the tag's /" in the same file.
 - **R-9** — `src/fts.test.ts` the detectUnmatchedFilters group ("flags repo when the filter value selects no indexed row" and six more). `src/fts.workers.test.ts` "separates an unmatched repo filter from a genuine zero-hit search", "matches the full slug exactly (no prefix or suffix match)", "checks the prefix inside the selected repository". `mcp-server/test/search-tool-schema.test.js` "repo description states the full-slug exact match and the unmatched-filter signal".
 - **R-10** — `src/path-prefix.test.ts`, every test. `mcp-server/test/search-tool-schema.test.js` "path_prefix is exposed as a doc-only directory filter".
+- **R-11** — `src/hybrid-search.workers.test.ts` the two "orders by update time, not score, when sort is …" tests. `mcp-server/test/search-tool-schema.test.js` "descriptions state where vector_id is absent and what created_desc orders by" (description).
 
 ## Implementation
 
