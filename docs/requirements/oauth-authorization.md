@@ -35,7 +35,7 @@ Let MCP clients sign in to the Worker with GitHub App + OAuth 2.1, accept URL-fo
 - **R-6** — The 11th authorize gets `429` and `Retry-After` without a fetch. The three endpoints share one count, and other callers are unaffected. The three uncounted kinds are not counted.
 - **R-7** — Authorize goes to the consent page, not GitHub, and an attacker's registered redirect stops at a page naming the attacker's host. Cancel returns `access_denied` without a code. A client name crafted to inject markup is escaped. A registered client's unknown or missing redirect URI gets 400.
 - **R-8** — A `state` whose request was altered, a `state` signed for another browser, the consent token used in place of the `state`, anything past ten minutes, the page and decision in a browser without the cookie, and an altered consent token are all refused. Two flows in one browser both complete.
-- **R-9** — None.
+- **R-9** — The consent page, and the page shown when a request cannot continue (expired and the like), carry the four headers with the required values. The redirects of authorize, approve and cancel carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 - **R-10** — `wrangler.toml` carries the flag, and an outbound host other than GitHub's appearing in `src/` fails CI.
 
 ## Verification
@@ -50,7 +50,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 - **R-6** — `src/oauth-cimd.workers.test.ts` the "the limit on fetches a caller can cause" group ("refuses the 11th authorize with 429 and Retry-After, without fetching" and six more). `src/rate-limit.test.ts`, every test.
 - **R-7** — `src/oauth-cimd.workers.test.ts` "sends authorize to the consent page with a host-only browser cookie, not to GitHub", "stops an attacker's registered redirect at a page naming the attacker's host", "names the client_id host of a document client, and warns on a loopback redirect", "escapes a client name chosen to inject markup", "sends a cancel back to the client as access_denied, with no code", "answers a registered client's unknown or missing redirect URI with 400", "allows only GET and POST". `src/consent.test.ts` the describeRedirect and escapeHtml groups.
 - **R-8** — `src/oauth-cimd.workers.test.ts` "refuses a signed state whose request was altered", "refuses a state signed for another browser", "refuses the consent page's token in place of the GitHub state", "refuses a state and a consent token past their ten minutes", "refuses the page and the decision in a browser without the cookie", "refuses an altered consent token", "lets two flows in one browser both complete". `src/consent.test.ts` the signed tokens and readBrowserCookie groups.
-- **R-9** — None.
+- **R-9** — `src/oauth-cimd.workers.test.ts` "serves its pages unframeable, uncached, scriptless and without a referrer", "keeps the redirects of authorize and of both decisions uncached and without a referrer".
 - **R-10** — `src/client-metadata.test.ts` "is set in wrangler.toml, without which the library refuses every URL client_id", "leaves the Worker's outbound calls on GitHub hosts only".
 
 ## Implementation

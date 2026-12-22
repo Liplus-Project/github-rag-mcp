@@ -35,7 +35,7 @@ MCP クライアントが GitHub App + OAuth 2.1 で Worker にサインイン�
 - **R-6** — 11 回目の authorize が取得なしに `429` と `Retry-After` を受ける。3 つの endpoint が 1 つの数を共有し、別の呼び出し元には影響しない。数えない 3 種類は数えられない。
 - **R-7** — authorize が GitHub ではなく同意画面へ送られ、攻撃者の登録した redirect は攻撃者の host を名指す画面で止まる。キャンセルは code なしの `access_denied` で戻る。markup を仕込んだ client 名がエスケープされる。登録済み client の未知・未指定の redirect URI は 400。
 - **R-8** — 改変した要求の `state`、別のブラウザー向けの `state`、同意用の token を `state` の代わりに使ったもの、10 分を過ぎたもの、cookie の無いブラウザーでの画面と決定、改変した同意 token は拒否される。同じブラウザーの 2 つの flow はどちらも完了する。
-- **R-9** — 未。
+- **R-9** — 同意画面と、期限切れなどで続けられないときの画面に、4 つのヘッダーが要求どおりの値で付く。authorize の redirect と、承認・キャンセルの redirect に `Cache-Control: no-store` と `Referrer-Policy: no-referrer` が付く。
 - **R-10** — `wrangler.toml` に flag があり、`src/` に GitHub 以外の外向き host が現れると CI が失敗する。
 
 ## 確認方法
@@ -50,7 +50,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-6** — `src/oauth-cimd.workers.test.ts` の「the limit on fetches a caller can cause」群（「refuses the 11th authorize with 429 and Retry-After, without fetching」ほか 7 件）。`src/rate-limit.test.ts` 全件。
 - **R-7** — `src/oauth-cimd.workers.test.ts` 「sends authorize to the consent page with a host-only browser cookie, not to GitHub」、「stops an attacker's registered redirect at a page naming the attacker's host」、「names the client_id host of a document client, and warns on a loopback redirect」、「escapes a client name chosen to inject markup」、「sends a cancel back to the client as access_denied, with no code」、「answers a registered client's unknown or missing redirect URI with 400」、「allows only GET and POST」。`src/consent.test.ts` の describeRedirect 群と escapeHtml 群。
 - **R-8** — `src/oauth-cimd.workers.test.ts` 「refuses a signed state whose request was altered」、「refuses a state signed for another browser」、「refuses the consent page's token in place of the GitHub state」、「refuses a state and a consent token past their ten minutes」、「refuses the page and the decision in a browser without the cookie」、「refuses an altered consent token」、「lets two flows in one browser both complete」。`src/consent.test.ts` の signed tokens 群と readBrowserCookie 群。
-- **R-9** — 未。
+- **R-9** — `src/oauth-cimd.workers.test.ts` 「serves its pages unframeable, uncached, scriptless and without a referrer」、「keeps the redirects of authorize and of both decisions uncached and without a referrer」。
 - **R-10** — `src/client-metadata.test.ts` 「is set in wrangler.toml, without which the library refuses every URL client_id」、「leaves the Worker's outbound calls on GitHub hosts only」。
 
 ## 実現

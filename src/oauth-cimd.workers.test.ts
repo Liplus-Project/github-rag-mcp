@@ -507,6 +507,35 @@ describe("the consent step", () => {
     expect((await authorize("", loopback)).status).toBe(400);
   });
 
+  it("serves its pages unframeable, uncached, scriptless and without a referrer", async () => {
+    const { page } = await openConsent(await authorize(BRIDGE_CLIENT_ID, loopback));
+    expect(page.status).toBe(200);
+    const refused = await callWorker(`${ORIGIN}${CONSENT_PATH}?request=not-a-token`);
+    expect(refused.status).toBe(400);
+    for (const response of [page, refused]) {
+      expect(response.headers.get("Content-Security-Policy")).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      );
+      expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+    }
+  });
+
+  it("keeps the redirects of authorize and of both decisions uncached and without a referrer", async () => {
+    const start = await authorize(BRIDGE_CLIENT_ID, loopback);
+    const { token } = await openConsent(start);
+    const approved = await decide(token, "approve");
+    const denied = await decide(token, "deny");
+    expect(new URL(approved.headers.get("Location")!).host).toBe("github.com");
+    expect(new URL(denied.headers.get("Location")!).host).toBe("127.0.0.1:53412");
+    for (const response of [start, approved, denied]) {
+      expect(response.status).toBe(302);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+    }
+  });
+
   it("allows only GET and POST", async () => {
     expect((await callWorker(`${ORIGIN}${CONSENT_PATH}`, { method: "PUT" })).status).toBe(405);
   });
