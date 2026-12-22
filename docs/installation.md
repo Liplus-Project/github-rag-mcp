@@ -255,6 +255,8 @@ Authentication:
 
 - send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
 
+It covers every type in the repository (issues / PRs, releases, comments, reviews, docs, Wiki, commit diffs) and re-embeds all of it. The full-text rows disappear at once, and later crons bring them back within their per-run caps. Commit diffs walk back at most 5 commits an hour, so a repository with a long history takes days. Meanwhile vector search keeps its existing rows.
+
 ## 10. Replay a commit-diff period (gap backfill)
 
 If commit diffs are missing for a period — an older poller version dropped them, or a commit keeps failing and holds the watermark — rewind the diff poller watermark. The next `:30` cron re-covers the period from `since`, walking it oldest-first without skipping.

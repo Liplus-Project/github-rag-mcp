@@ -136,8 +136,8 @@ const innerHandler: ExportedHandler<Env> = {
 
     // -- Admin: reset hashes and watermarks to trigger full re-embedding on next cron --
     // POST /admin/reset-hashes?repo=owner/repo
-    // Resets: issue body_hash, release body_hash, docs (deleted), watermarks, and
-    //         D1 FTS5 search_docs rows for the repo.
+    // Resets: every surface's change-detection state (IssueStore.resetForReEmbed),
+    //         and the D1 FTS5 search_docs rows of every type for the repo.
     // Requires GITHUB_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/reset-hashes") {
       const authHeader = request.headers.get("GITHUB_TOKEN");

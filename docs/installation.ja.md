@@ -255,6 +255,8 @@ POST /admin/reset-hashes?repo=owner/repo
 
 - `GITHUB_TOKEN` header に worker secret と同じ `GITHUB_TOKEN` を送る
 
+対象は repository の全種類（issue / PR、release、コメント、review、文書、Wiki、commit diff）で、すべて埋め込み直す。全文索引の行はその場で消え、後の cron が 1 run ごとの上限の中で戻していく。特に commit diff は 1 時間に最大 5 commit ずつ過去へ遡るので、履歴の長い repository では戻るまで何日もかかる。その間、ベクトル検索の側は元の行のまま使える。
+
 ## 10. commit diff の欠損期間を再走査する（gap backfill）
 
 ある期間の commit diff が欠けている場合（旧版 poller が取りこぼした、あるいは特定 commit が失敗し続けて watermark が止まっている場合）、diff poller の watermark を巻き戻す。次回 `:30` cron が `since` 以降を古い側から順に、取りこぼしなく再走査する。
