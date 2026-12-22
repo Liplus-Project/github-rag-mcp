@@ -1,17 +1,18 @@
 /**
- * Search requirements that need the whole `search` call to show (issue #358): which
- * mode a call runs in, the filters applied on each side, the filters applied after
- * fusion, and which ranker `fusion` leaves out.
+ * Search requirements that need the whole `search` call to show (issues #358, #368).
+ * A group whose name gives only R-n checks docs/requirements/hybrid-search.md; the
+ * other groups name their page.
  *
  * D1 and the IssueStore are real. Vectorize has no local emulation, so it is replaced
  * by one that holds rows and applies the metadata filter it is given.
  */
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { applyD1Migrations, env } from "cloudflare:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { createMcpHandler } from "agents/mcp/server";
 import { createRemoteClient } from "../mcp-server/server/remote-client.js";
 import { upsertFtsRow, type FtsUpsertRow } from "./fts.js";
 import { createRagMcpServer } from "./mcp.js";
+import type { IssueStore } from "./store.js";
 import type { Env, IssueRecord } from "./types.js";
 
 const EMBEDDER = "@cf/baai/bge-m3";
@@ -26,7 +27,13 @@ interface Vector {
 /** Everything the fake Vectorize holds, and what each call reached. */
 let vectors: Vector[];
 let vectorQueries: number;
+let vectorTopK: number[];
 let aiCalls: string[];
+/** Texts of each reranker call, and the score it gives the text at an index. */
+let rerankedTexts: string[][];
+let rerankScore: (index: number) => number;
+/** D1 statements containing this text fail when they are read. */
+let failingSql: string | undefined;
 let sql: string[];
 let bindings: Env;
 
@@ -49,22 +56,27 @@ beforeAll(() => applyD1Migrations(env.DB_FTS, env.TEST_MIGRATIONS));
 beforeEach(() => {
   vectors = [];
   vectorQueries = 0;
+  vectorTopK = [];
   aiCalls = [];
+  rerankedTexts = [];
+  rerankScore = (index) => 1 / (index + 1);
+  failingSql = undefined;
   sql = [];
   bindings = {
     ...env,
     DOC_SPARSE_CONTEXT_ENABLED: "false",
     AI: {
-      run: async (model: string, input: { contexts?: unknown[] }) => {
+      run: async (model: string, input: { contexts?: Array<{ text: string }> }) => {
         aiCalls.push(model);
-        return model === RERANKER
-          ? { response: input.contexts!.map((_, id) => ({ id, score: 1 / (id + 1) })) }
-          : { data: [[0.1]] };
+        if (model !== RERANKER) return { data: [[0.1]] };
+        rerankedTexts.push(input.contexts!.map((c) => c.text));
+        return { response: input.contexts!.map((_, id) => ({ id, score: rerankScore(id) })) };
       },
     },
     VECTORIZE: {
       query: async (_embedding: number[], options: { topK: number; filter?: Record<string, Record<string, string>> }) => {
         vectorQueries++;
+        vectorTopK.push(options.topK);
         return {
           matches: vectors
             .filter((v) => matches(v.metadata, options.filter))
@@ -76,6 +88,10 @@ beforeEach(() => {
     DB_FTS: {
       prepare: (query: string) => {
         sql.push(query);
+        if (failingSql !== undefined && query.includes(failingSql)) {
+          const statement = { bind: () => statement, all: async () => { throw new Error("synthetic D1 failure"); } };
+          return statement;
+        }
         return env.DB_FTS.prepare(query);
       },
       batch: (statements: D1PreparedStatement[]) => env.DB_FTS.batch(statements),
@@ -84,7 +100,7 @@ beforeEach(() => {
 });
 
 /** Call `search` over the MCP wire, the way the bridge does. */
-async function search(args: Record<string, unknown>): Promise<any> {
+async function callSearch(args: Record<string, unknown>): Promise<any> {
   const handler = createMcpHandler(() => createRagMcpServer(bindings), { route: "/mcp", legacy: "reject" });
   const remote = createRemoteClient({
     workerUrl: "https://synthetic.example",
@@ -99,12 +115,17 @@ async function search(args: Record<string, unknown>): Promise<any> {
     }) as typeof fetch,
   });
   try {
-    const response = (await remote.callTool("search", args)) as any;
-    expect(response.isError ?? false, response.content[0].text).toBe(false);
-    return JSON.parse(response.content[0].text);
+    return await remote.callTool("search", args);
   } finally {
     await remote.reset();
   }
+}
+
+/** The response of a call that has to succeed. */
+async function search(args: Record<string, unknown>): Promise<any> {
+  const response = await callSearch(args);
+  expect(response.isError ?? false, response.content[0].text).toBe(false);
+  return JSON.parse(response.content[0].text);
 }
 
 type Row = Partial<Omit<FtsUpsertRow, "vectorId" | "repo">>;
@@ -120,7 +141,7 @@ function complete(repo: string, vectorId: string, row: Row): FtsUpsertRow {
 const addSparse = (repo: string, id: string, row: Row) => upsertFtsRow(env.DB_FTS, complete(repo, id, row));
 
 /** Index a row on the dense side only, with the metadata the embed pipeline writes. */
-function addDense(repo: string, id: string, row: Row, score = 0.5): void {
+function addDense(repo: string, id: string, row: Row, score = 0.5, extra: Vector["metadata"] = {}): void {
   const r = complete(repo, id, row);
   const metadata: Vector["metadata"] = {
     repo, number: r.number ?? 0, type: r.type, state: r.state, labels: r.labels,
@@ -134,7 +155,7 @@ function addDense(repo: string, id: string, row: Row, score = 0.5): void {
     for (let i = 0; i < 4; i++) metadata[`label_${i}`] = labels[i] ?? "";
     for (let i = 0; i < 2; i++) metadata[`assignee_${i}`] = assignees[i] ?? "";
   }
-  vectors.push({ id, score, metadata });
+  vectors.push({ id, score, metadata: { ...metadata, ...extra } });
 }
 
 const ids = (response: any): string[] => response.results.map((r: any) => r.vector_id);
@@ -326,5 +347,290 @@ describe("fusion switch (R-6)", () => {
       "fusion-sparse": { dense: false, sparse: true },
     });
     expect({ vectorQueries, sparse: sparseQueries(), aiCalls }).toEqual({ vectorQueries: 0, sparse: 1, aiCalls: [] });
+  });
+});
+
+describe("number of candidates and results (R-2)", () => {
+  const repo = "hybrid/top-k";
+  const ROWS = 60;
+
+  beforeEach(async () => {
+    for (let number = 1; number <= ROWS; number++) {
+      addDense(repo, `count-${number}`, { number }, 1 - number / 100);
+      await addSparse(repo, `count-${number}`, { number });
+    }
+  });
+
+  it.each([
+    ["3", { top_k: 3 }, 15, 3],
+    ["omitted", {}, 50, 10],
+    ["50", { top_k: 50 }, 50, 50],
+  ])("fetches top_k x 5 candidates up to 50 from each side when top_k is %s", async (_name, args, candidates, results) => {
+    const response = await search({ repo, query: "needle", rerank: false, ...args });
+    expect(vectorTopK).toEqual([candidates]);
+    expect(response.dense_candidates).toBe(candidates);
+    expect(response.sparse_candidates).toBe(candidates);
+    expect(response.results).toHaveLength(results);
+  });
+
+  it("rejects a top_k above 50", async () => {
+    const response = await callSearch({ repo, query: "needle", top_k: 51 });
+    expect(response.isError).toBe(true);
+    expect(response.content[0].text).toMatch(/top_k/);
+    expect({ vectorQueries, sparse: sparseQueries() }).toEqual({ vectorQueries: 0, sparse: 0 });
+  });
+});
+
+describe("rerank switch and content supply (rerank R-1, R-3)", () => {
+  const repo = "hybrid/rerank";
+  // Fusion order is a, b, c: a is placed by both sides, b and c by the dense side only.
+  const fusionOrder = ["rerank-a", "rerank-b", "rerank-c"];
+
+  beforeEach(async () => {
+    addDense(repo, "rerank-a", { number: 1 }, 0.9);
+    addDense(repo, "rerank-b", { number: 2 }, 0.8);
+    addDense(repo, "rerank-c", { number: 3 }, 0.7);
+    await addSparse(repo, "rerank-a", { number: 1, content: "needle alpha" });
+    await addSparse(repo, "rerank-b", { number: 2, content: "bravo" });
+    await addSparse(repo, "rerank-c", { number: 3, content: "charlie" });
+    // The model prefers the reverse of whatever order it is given.
+    rerankScore = (index) => index + 1;
+  });
+
+  it.each([
+    ["omitted", {}],
+    ["true", { rerank: true }],
+  ])("scores the candidates and sorts by that score when rerank is %s", async (_name, args) => {
+    const response = await search({ repo, query: "needle", ...args });
+    expect(response).toMatchObject({ rerank_requested: true, rerank_applied: true });
+    expect(rerankedTexts).toEqual([["needle alpha", "bravo", "charlie"]]);
+    expect(response.results.map((r: any) => [r.vector_id, r.rerank_score])).toEqual([
+      ["rerank-c", 3], ["rerank-b", 2], ["rerank-a", 1],
+    ]);
+  });
+
+  it("does not call the model and keeps the fusion order when rerank is false", async () => {
+    const response = await search({ repo, query: "needle", rerank: false });
+    expect(response).toMatchObject({ rerank_requested: false, rerank_applied: false });
+    expect(aiCalls).toEqual([EMBEDDER]);
+    expect(ids(response)).toEqual(fusionOrder);
+    expect(response.results.map((r: any) => r.rerank_score)).toEqual([null, null, null]);
+  });
+
+  it("goes on with the content it has when the content backfill fails", async () => {
+    await addSparse(repo, "rerank-d", { number: 4, content: "needle delta delta delta" });
+    failingSql = "WHERE vector_id IN (";
+    const response = await search({ repo, query: "needle" });
+    expect(sql.filter((q) => q.includes(failingSql!))).toHaveLength(1);
+    expect(response.rerank_applied).toBe(true);
+    // Only the rows the sparse side matched have content; the others stay, unscored, after them.
+    expect(rerankedTexts).toEqual([["needle alpha", "needle delta delta delta"]]);
+    expect(response.results.map((r: any) => [r.vector_id, r.rerank_score])).toEqual([
+      ["rerank-d", 2], ["rerank-a", 1], ["rerank-b", null], ["rerank-c", null],
+    ]);
+  });
+});
+
+describe("shape of an aggregated result (entity-aggregation R-4)", () => {
+  /** A result without `same_entity` and without `activation`, which every call raises. */
+  const ownFields = ({ same_entity: _s, activation: _a, ...rest }: any) => rest;
+
+  it("lists an issue's comments under same_entity and leaves the other fields as they were", async () => {
+    const repo = "hybrid/entity-thread";
+    addDense(repo, "thread-issue", { number: 7, labels: "bug", milestone: "m1", assignees: "alice" }, 0.9);
+    addDense(repo, "thread-comment-1", { number: 7, type: "issue_comment", state: "active", updatedAt: "2026-12-02T00:00:00Z" }, 0.8,
+      { comment_id: 71, author: "alice" });
+    addDense(repo, "thread-alone", { number: 8 }, 0.7);
+    addDense(repo, "thread-comment-2", { number: 7, type: "issue_comment", state: "active", updatedAt: "2026-12-03T00:00:00Z" }, 0.6,
+      { comment_id: 72, author: "bob" });
+
+    const response = await search({ repo, query: "needle", rerank: false });
+    expect(ids(response)).toEqual(["thread-issue", "thread-alone"]);
+    const [issue, alone] = response.results;
+    expect(issue.same_entity.count).toBe(3);
+    expect(issue.same_entity.others).toHaveLength(2);
+    expect(issue.same_entity.others).toMatchObject([
+      {
+        vector_id: "thread-comment-1", type: "issue_comment", updated_at: "2026-12-02T00:00:00Z", score: 1 / 62,
+        url: `https://github.com/${repo}/issues/7#issuecomment-71`,
+      },
+      {
+        vector_id: "thread-comment-2", type: "issue_comment", updated_at: "2026-12-03T00:00:00Z", score: 1 / 64,
+        url: `https://github.com/${repo}/issues/7#issuecomment-72`,
+      },
+    ]);
+    expect(alone).not.toHaveProperty("same_entity");
+
+    // The same row at the same rank with nothing to absorb.
+    const unfolded = (await search({ repo, query: "needle", rerank: false, type: "issue" })).results[0];
+    expect(unfolded).not.toHaveProperty("same_entity");
+    expect(unfolded).toMatchObject({ vector_id: "thread-issue", labels: ["bug"], milestone: "m1", assignees: ["alice"] });
+    expect(ownFields(issue)).toEqual(ownFields(unfolded));
+  });
+
+  it("gives each folded diff its commit SHA", async () => {
+    const repo = "hybrid/entity-file";
+    const diff = (sha: string) => ({ file_path: "docs/a.md", commit_sha: sha, file_status: "modified", commit_date: "2026-12-01T00:00:00Z" });
+    addDense(repo, "file-doc", { type: "doc", state: "active", docPath: "docs/a.md" }, 0.9);
+    addDense(repo, "file-diff-1", { type: "diff", state: "active" }, 0.8, diff("1111111aaaa"));
+    addDense(repo, "file-diff-2", { type: "diff", state: "active" }, 0.7, diff("2222222bbbb"));
+
+    const response = await search({ repo, query: "needle", rerank: false });
+    expect(ids(response)).toEqual(["file-doc"]);
+    expect(response.results[0].same_entity.count).toBe(3);
+    expect(response.results[0].same_entity.others).toMatchObject([
+      { vector_id: "file-diff-1", type: "diff", commit_sha: "1111111aaaa", url: `https://github.com/${repo}/commit/1111111aaaa` },
+      { vector_id: "file-diff-2", type: "diff", commit_sha: "2222222bbbb", url: `https://github.com/${repo}/commit/2222222bbbb` },
+    ]);
+  });
+});
+
+describe("precedence and size of vector_ids (content-fetch R-2)", () => {
+  const repo = "hybrid/fetch";
+
+  beforeEach(async () => {
+    await addSparse(repo, "fetch-old", { number: 1, updatedAt: "2026-11-01T00:00:00Z" });
+    await addSparse(repo, "fetch-new", { number: 2, updatedAt: "2026-12-01T00:00:00Z" });
+  });
+
+  // Each value would drop both rows, reorder them, or fail outside fetch mode.
+  it.each<[string, Record<string, unknown>]>([
+    ["query", { query: "absent" }],
+    ["sort", { sort: "updated_desc" }],
+    ["repo", { repo: "hybrid/elsewhere" }],
+    ["type", { type: "release" }],
+    ["path_prefix", { type: "doc", path_prefix: "docs/" }],
+    ["a path_prefix that is invalid elsewhere", { path_prefix: "docs" }],
+    ["state", { state: "closed" }],
+    ["labels", { labels: ["bug"] }],
+    ["milestone", { milestone: "m1" }],
+    ["assignee", { assignee: "alice" }],
+    ["since", { since: "2027-01-01T00:00:00Z" }],
+    ["until", { until: "2026-01-01T00:00:00Z" }],
+    ["top_k", { top_k: 1 }],
+  ])("returns the named rows in the order given, ignoring %s", async (_name, args) => {
+    const response = await search({ ...args, vector_ids: ["fetch-old", "fetch-new"] });
+    expect(response).toMatchObject({ mode: "fetch", count: 2, requested: 2, not_found: [] });
+    expect(response.results.map((r: any) => [r.vector_id, r.content])).toEqual([
+      ["fetch-old", "needle fetch-old"], ["fetch-new", "needle fetch-new"],
+    ]);
+  });
+
+  it("accepts 50 ids and rejects 51", async () => {
+    const unknown = Array.from({ length: 50 }, (_, i) => `fetch-unknown-${i}`);
+    const response = await search({ vector_ids: ["fetch-old", ...unknown.slice(0, 49)] });
+    expect(response).toMatchObject({ requested: 50, count: 1 });
+    expect(response.not_found).toEqual(unknown.slice(0, 49));
+
+    const rejected = await callSearch({ vector_ids: ["fetch-old", ...unknown] });
+    expect(rejected.isError).toBe(true);
+    expect(rejected.content[0].text).toMatch(/vector_ids/);
+  });
+});
+
+describe("vector_id on results (content-fetch R-6)", () => {
+  it("gives every result and folded row the id that fetch mode takes", async () => {
+    const repo = "hybrid/handles";
+    await addSparse(repo, "handle-issue", { number: 1, content: "needle one" });
+    await addSparse(repo, "handle-comment", { number: 1, type: "issue_comment", state: "active", content: "needle two" });
+    await addSparse(repo, "handle-release", { type: "release", state: "published", tagName: "v1", content: "needle three" });
+
+    const response = await search({ repo, query: "needle", rerank: false });
+    expect(response.results).toHaveLength(2);
+    const handles: string[] = response.results.flatMap((r: any) =>
+      [r.vector_id, ...(r.same_entity?.others ?? []).map((o: any) => o.vector_id)]);
+    expect([...handles].sort()).toEqual(["handle-comment", "handle-issue", "handle-release"]);
+
+    const fetched = await search({ vector_ids: handles });
+    expect(fetched.not_found).toEqual([]);
+    expect(Object.fromEntries(fetched.results.map((r: any) => [r.vector_id, r.content]))).toEqual({
+      "handle-issue": "needle one", "handle-comment": "needle two", "handle-release": "needle three",
+    });
+  });
+});
+
+describe("live bodies with include_content (content-fetch R-7)", () => {
+  const repo = "hybrid/live";
+  let fetched: string[];
+
+  beforeEach(() => {
+    fetched = [];
+    for (let i = 1; i <= 6; i++) {
+      addDense(repo, `live-doc-${i}`, { type: "doc", state: "active", docPath: `docs/${i}.md` }, 1 - i / 100);
+      addDense(repo, `live-wiki-${i}`, { type: "wiki_doc", state: "active" }, 1 - i / 100 - 0.001,
+        { wiki_path: `Page-${i}`, wiki_extension: i === 2 ? "org" : "md" });
+    }
+    addDense(repo, "live-issue", { number: 1 }, 0.1);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      fetched.push(url);
+      if (url.startsWith("https://raw.githubusercontent.com/wiki/")) return new Response(`最新 ${url}`);
+      const bytes = new TextEncoder().encode(`最新 ${url}`);
+      return Response.json({ encoding: "base64", content: btoa(String.fromCharCode(...bytes)) });
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const docUrl = (i: number) => `https://api.github.com/repos/${repo}/contents/docs/${i}.md`;
+  const wikiUrl = (i: number) => `https://raw.githubusercontent.com/wiki/${repo}/Page-${i}.${i === 2 ? "org" : "md"}`;
+
+  it("inlines the live body of the top five docs and the top five wiki pages only", async () => {
+    const response = await search({ repo, query: "needle", rerank: false, top_k: 50, include_content: true });
+    expect(response.results).toHaveLength(13);
+    const top = [1, 2, 3, 4, 5];
+    const inlined = response.results.filter((r: any) => "content" in r);
+    expect(Object.fromEntries(inlined.map((r: any) => [r.vector_id, r.content]))).toEqual(Object.fromEntries(
+      top.flatMap((i) => [[`live-doc-${i}`, `最新 ${docUrl(i)}`], [`live-wiki-${i}`, `最新 ${wikiUrl(i)}`]])));
+    for (const result of inlined) expect(result.content_source).toBe("github_live");
+    expect([...fetched].sort()).toEqual(top.flatMap((i) => [docUrl(i), wikiUrl(i)]).sort());
+  });
+
+  it("reads nothing from GitHub and inlines nothing when it is omitted", async () => {
+    const response = await search({ repo, query: "needle", rerank: false, top_k: 50 });
+    expect(response.results).toHaveLength(13);
+    expect(response.results.filter((r: any) => "content" in r)).toEqual([]);
+    expect(fetched).toEqual([]);
+  });
+});
+
+describe("scan rows (activity-scan R-1, content-fetch R-6)", () => {
+  const repo = "hybrid/scan";
+  const nov = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+  const oct = (day: number) => `2026-10-${day}T00:00:00Z`;
+
+  // One row per surface, each its own entity. Update order, creation order and the order
+  // the surfaces are read in all differ; docs and wiki pages have no creation time of their own.
+  beforeEach(() => runInDurableObject(env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global")), (s: IssueStore) => {
+    const issue = { repo, state: "open" as const, title: "t", labels: [], milestone: "", assignees: [], bodyHash: "h" };
+    const comment = { repo, author: "alice", bodyHash: "h" };
+    s.upsertIssue({ ...issue, type: "issue", number: 1, updatedAt: nov(1), createdAt: oct(18) });
+    s.upsertIssue({ ...issue, type: "pull_request", number: 2, updatedAt: nov(2), createdAt: oct(20) });
+    s.upsertRelease({ repo, tagName: "v1", name: "v1", body: "", prerelease: false, bodyHash: "h", publishedAt: nov(3), createdAt: oct(16) });
+    s.upsertDoc({ repo, path: "docs/a.md", blobSha: "b", updatedAt: nov(4) });
+    s.upsertWikiDoc({ repo, pageName: "Home", extension: "md", contentHash: "h", updatedAt: nov(5) });
+    s.upsertDiff({
+      repo, commitSha: "1111111aaaa", filePath: "src/a.ts", fileStatus: "modified", commitDate: nov(6), commitAuthor: "alice",
+      blobShaBefore: null, blobShaAfter: null, indexedAt: oct(19),
+    });
+    s.upsertIssueComment({ ...comment, commentId: 936801, number: 3, updatedAt: nov(7), createdAt: oct(14) });
+    s.upsertPRReview({ ...comment, reviewId: 936802, number: 4, state: "APPROVED", updatedAt: nov(8), submittedAt: oct(15) });
+    s.upsertPRReviewComment({
+      ...comment, commentId: 936803, number: 5, filePath: "src/b.ts", line: 1, commitId: "c", updatedAt: nov(9), createdAt: oct(17),
+    });
+  }));
+
+  const updatedOrder = ["pr_review_comment", "pr_review", "issue_comment", "diff", "wiki_doc", "doc", "release", "pull_request", "issue"];
+  const createdOrder = ["wiki_doc", "doc", "pull_request", "diff", "issue", "pr_review_comment", "release", "pr_review", "issue_comment"];
+
+  it.each([
+    ["omitted", {}, "updated_desc", updatedOrder],
+    ["updated_desc", { sort: "updated_desc" }, "updated_desc", updatedOrder],
+    ["created_desc", { sort: "created_desc" }, "created_desc", createdOrder],
+  ])("collects every surface in time order, without vector_id, when sort is %s", async (_name, args, sort, order) => {
+    const response = await search({ ...args, repo, since: nov(1), until: nov(10), top_k: 50 });
+    expect(response).toMatchObject({ mode: "scan", sort });
+    expect(response.results.map((r: any) => r.type)).toEqual(order);
+    expect(response.results.filter((r: any) => "vector_id" in r)).toEqual([]);
+    expect({ vectorQueries, sparse: sparseQueries(), aiCalls }).toEqual({ vectorQueries: 0, sparse: 0, aiCalls: [] });
   });
 });

@@ -707,3 +707,23 @@ describe("fts D1: queryFts edge cases", () => {
     expect((await queryFts(env.DB_FTS, "common", 2, { repo })).length).toBe(2);
   });
 });
+
+describe("BM25 order (sparse-index R-6)", () => {
+  // Same length and same tokens apart from how often the query term occurs, stored in
+  // neither best-first nor worst-first order. A diff goes to the trigram index, an issue
+  // to the natural-language one.
+  it.each(["issue", "diff"] as const)("returns the row with the lowest bm25() value first for type %s", async (type) => {
+    const repo = `fts/bm25-${type}`;
+    const contents = { mid: "zebra zebra other", worst: "zebra other other", best: "zebra zebra zebra" };
+    for (const [name, content] of Object.entries(contents)) {
+      await upsertFtsRow(env.DB_FTS, mkRow({ vectorId: `bm25-${type}-${name}`, repo, type, content }));
+    }
+
+    const hits = await queryFts(env.DB_FTS, "zebra", 10, { repo });
+    expect(hits.map((h) => h.vectorId)).toEqual(["best", "mid", "worst"].map((name) => `bm25-${type}-${name}`));
+    expect(hits[0].score).toBeLessThan(hits[1].score);
+    expect(hits[1].score).toBeLessThan(hits[2].score);
+    // The cut keeps the best rows, not the worst ones in best-first order.
+    expect((await queryFts(env.DB_FTS, "zebra", 1, { repo })).map((h) => h.vectorId)).toEqual([`bm25-${type}-best`]);
+  });
+});

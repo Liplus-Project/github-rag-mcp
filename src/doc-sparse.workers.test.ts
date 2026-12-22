@@ -331,6 +331,50 @@ describe('bounded operator backfill', () => {
     expect((fetchOptions.headers as Record<string, string>).Authorization).toBe('Bearer test-github-fetch');
   });
 
+  it('reports the preparation counts of the requested repository and type only', async () => {
+    const repo = 'sparse/stats';
+    const live = { ...runtime(), GITHUB_TOKEN: 'test-github-fetch' } as Env;
+    const prepare = async (id: string, body: string, path: string, inRepo = repo) => {
+      const { row, record } = await seed(inRepo, id, body, false, path);
+      const snap = await prefix(id);
+      const source = await prepareSparseSource(id, 'doc', path, body, record.blobSha, snap.indexed_at);
+      await sparseSourceStatement(env.DB_FTS, source, snap).all();
+      return { row, source };
+    };
+    const full = [await prepare('stats-full-1', 'one', '1.md'), await prepare('stats-full-2', 'two two', '2.md')];
+    await prepare('stats-large', 'x'.repeat(MAX_RAW_BYTES), 'large.md');
+    await seed(repo, 'stats-unprepared-1', 'three', false, '3.md');
+    await seed(repo, 'stats-unprepared-2', 'four', false, '4.md');
+    await seed(repo, 'stats-unprepared-3', 'five', false, '5.md');
+    await prepare('stats-stale', 'six', '6.md');
+    // The prefix moved on without the trigger that drops the full source.
+    await env.DB_FTS.prepare("UPDATE doc_sparse_sources SET source_version='older' WHERE vector_id='stats-stale'").run();
+    await prepare('stats-elsewhere', 'seven', '7.md', 'sparse/stats-other');
+    await upsertFtsRow(env.DB_FTS, { repo, vectorId: 'stats-wiki', type: 'wiki_doc', state: 'active', labels: '', milestone: '',
+      assignees: '', updatedAt: '2026-10-13T00:00:00Z', docPath: 'Home', content: 'wiki' });
+
+    const stats = async (type: string) => {
+      const response = await handleDocSparseAdmin(new Request(`http://test/admin/doc-sparse-stats?repo=${repo}&type=${type}`, {
+        method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' },
+      }), live);
+      expect(response.status).toBe(200);
+      return await response.json() as { source_count: number; rows: Array<Record<string, unknown>> };
+    };
+    const docs = await stats('doc');
+    expect(docs).toMatchObject({ repo, type: 'doc', population: 'indexed_prefix_owners', source_count: 7 });
+    expect(Object.fromEntries(docs.rows.map(r => [r.coverage, r.count]))).toEqual({
+      full: 2, out_of_range: 1, unprepared: 3, version_mismatch: 1,
+    });
+    expect(docs.rows.find(r => r.coverage === 'full')).toMatchObject({
+      raw_bytes: full.reduce((n, f) => n + f.source.rawBytes!, 0),
+      segmented_bytes: full.reduce((n, f) => n + f.source.segmentedBytes!, 0),
+      row_bytes: full.reduce((n, f) => n + f.source.rowBytes, 0),
+    });
+    const wiki = await stats('wiki_doc');
+    expect(wiki.source_count).toBe(1);
+    expect(wiki.rows).toMatchObject([{ coverage: 'unprepared', count: 1 }]);
+  });
+
   // Runs in workerd: the PKCS#1 wrapping is checked against the runtime's own WebCrypto.
   it('reads blobs with the App installation token while admin auth stays on GITHUB_TOKEN', async () => {
     const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,

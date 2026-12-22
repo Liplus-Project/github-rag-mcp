@@ -21,7 +21,7 @@
 
 ## 合格条件
 
-- **R-1** — スキャンで dense・sparse・再順位付けが呼ばれない。
+- **R-1** — スキャンで dense・sparse・再順位付けが呼ばれない。各面に 1 行ずつあるとき全面の行が返り、省略時と `updated_desc` では更新の新しい順、`created_desc` では作成の新しい順に並ぶ。
 - **R-2** — 1,200 行を超える索引の古い広い窓・古い狭い窓に、その窓の行がちょうど返る。新しい側の窓も従来どおり返る。`since` の時刻の行は含まれ、`until` の時刻の行は含まれない。上限を超える窓では新しい側から上限件が返る。各面は自分の時刻の列で窓を切る。
 - **R-3** — `until` だけを渡すと、`until` の 7 日前から `until` までが窓になる。
 - **R-4** — prefix 外の新しい文書が上限を埋める状況でも、prefix 内の文書が返る。
@@ -33,13 +33,13 @@
 
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（スキャンの経路を通る）。dense・sparse を呼ばないことは未。
+- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（スキャンの経路を通る）。`src/hybrid-search.workers.test.ts` 「scans by time without dense, sparse or rerank when the query is omitted」、同じく「… is empty」、「collects every surface in time order, without vector_id, when sort is …」の 3 件（省略・`updated_desc`・`created_desc`）。
 - **R-2** — `src/scan.workers.test.ts` 「reaches a wide old window (was: 0 results, index held 1,200+ rows)」、「reaches a narrow old window and returns exactly its rows」、「keeps the newest-side window working (the case that never broke)」。`src/store.workers.test.ts` の recency window 群（「reaches a window older than the newest `limit` rows」、「treats the window as half-open: since inclusive, until exclusive」、「caps inside the window, newest first, when the window overflows」、「keeps the repo filter and the window independent」、「passes `until` through the /recent-diffs endpoint」、「omitting `until` still means up to now」、「windows the other surfaces on their own timestamp column」）。
 - **R-3** — `src/scan.workers.test.ts` 「anchors the default `since` to `until` when only `until` is given」。
 - **R-4** — `src/scan.workers.test.ts` 「pushes the prefix below the recency cap instead of starving matching docs」。
 - **R-5** — `src/scan.workers.test.ts` 「flags truncated when the store cap ends the read」、「flags truncated when the merged set is longer than the page」、「reports an empty window as not truncated」、「walks backwards page by page using the oldest row returned」。
 - **R-6** — `src/scan.workers.test.ts` 「distinguishes a missing full slug and a short repo name from an empty window」、「includes repo present only in %s」、「does not turn an unavailable structured source into absence」。`src/scan.test.ts` 「skips probe without repo and when candidates exist」、「does not probe incomplete candidate reads」、「reports only an explicit successful absence result」。`src/mcp-stateless-contract.test.ts` 「serializes scan filters_unmatched on zero-result responses」。
-- **R-7** — [同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) のテスト。
+- **R-7** — [同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) のテスト（集約の処理）。スキャンの行がまとまることは未。
 
 ## 実現
 

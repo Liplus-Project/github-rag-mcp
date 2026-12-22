@@ -25,7 +25,7 @@ Whether the agent asks in natural language, by identifier or by number, pull bac
 ## Pass conditions
 
 - **R-1** — With `vector_ids`, the call is a content fetch even when `query` is given; with an empty `query`, dense, sparse and rerank are not used.
-- **R-2** — A repo, type or path-prefix filter restricts both dense and sparse candidates.
+- **R-2** — A repo, type or path-prefix filter restricts both dense and sparse candidates. With `top_k` 3, 15 candidates are fetched from each side; with it omitted or 50, 50 from each side, and an omitted `top_k` returns 10 results. 51 is rejected.
 - **R-3** — A candidate in both rankings carries the sum of contributions; one in a single ranking carries that contribution (the other null); results come back in descending score. `k` is 60.
 - **R-4** — Only candidates carrying every requested label remain.
 - **R-5** — `top_k: 10` returns at most 10 entities after folding.
@@ -41,7 +41,7 @@ Whether the agent asks in natural language, by identifier or by number, pull bac
 CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/ci.yml`).
 
 - **R-1** — `src/literal-query.workers.test.ts` "gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode" (exercises the mode branches). `src/hybrid-search.workers.test.ts` the mode selection group ("fetches the named rows when vector_ids is given with a query", "scans by time without dense, sparse or rerank when the query is empty" and three more).
-- **R-2** — `src/fts.workers.test.ts` "filters by repo", "filters by type within a repo", "pre-filters doc candidates by repository-relative path prefix" (sparse side). `src/hybrid-search.workers.test.ts` the eight "restricts the dense and the sparse candidates by …" tests (repo, state, type, milestone and `path_prefix` on both sides; the dense side is checked against a Vectorize stand-in that applies the filter it is given).
+- **R-2** — `src/fts.workers.test.ts` "filters by repo", "filters by type within a repo", "pre-filters doc candidates by repository-relative path prefix" (sparse side). `src/hybrid-search.workers.test.ts` the eight "restricts the dense and the sparse candidates by …" tests (repo, state, type, milestone and `path_prefix` on both sides; the dense side is checked against a Vectorize stand-in that applies the filter it is given), the three "fetches top_k x 5 candidates up to 50 from each side when top_k is …" tests (3, omitted, 50), "rejects a top_k above 50".
 - **R-3** — `src/fts.test.ts` the reciprocalRankFusion group ("pins the RRF formula score = sum 1/(k+rank), default k=60" and the rest).
 - **R-4** — `src/hybrid-search.workers.test.ts` the four "keeps only the fused candidates that carry …" tests (one label, every one of several labels, `assignee`, both together; that the filters run after fusion is checked by the candidate counts, and the ranks and scores of what is left, equalling those of the unfiltered call).
 - **R-5** — The tests of [Rerank](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.md) and [Entity aggregation](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.md).

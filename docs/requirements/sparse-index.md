@@ -27,7 +27,7 @@ Catch the term matches that semantic vectors miss — code identifiers, SHAs, pr
 - **R-3** — Tokens containing quotes and whitespace-only input are handled correctly.
 - **R-4** — For both Japanese and English, short, medium and long queries keep sparse hits. On a short query, an all-token hit ranks above partial matches. A document sharing only a particle ranks below a real match. At no length does a document sharing no token come back.
 - **R-5** — Repo, type and path prefix conditions narrow the candidates, and specifying `wiki_doc` does not change the unfiltered set.
-- **R-6** — None (BM25 direction). Rank conversion is [Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-3.
+- **R-6** — On both the natural-language and the trigram side, rows come back from the lowest BM25 value (the row holding the query term most often) up, and a count cut keeps the lowest. Rank conversion is [Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-3.
 - **R-7** — Unsegmented rows are re-segmented in batches, and a second run writes nothing. An empty range reports the scan as exhausted.
 
 ## Verification
@@ -39,7 +39,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 - **R-3** — `src/fts.test.ts` the escapeFtsQuery group. `src/fts.workers.test.ts` "tolerates punctuation in the query (token-less phrases)", "returns [] for an empty / whitespace query (no MATCH)".
 - **R-4** — `src/fts.workers.test.ts` "ranks a real match above a document sharing only a particle (#186 relaxed tier)", "keeps sparse hits at short / medium / long Japanese query lengths", "keeps sparse hits at short / medium / long English query lengths", "still returns nothing when the query shares no token at any length", "keeps the strict (all-token) hit ahead of partial matches on a short query", "deduplicates across tiers and still respects topK", "does not match a Japanese phrase that shares no token".
 - **R-5** — `src/fts.workers.test.ts` "filters by repo", "filters by type within a repo", "narrows to wiki_doc without changing the unfiltered set", "pre-filters doc candidates by repository-relative path prefix", "matches the full slug exactly (no prefix or suffix match)".
-- **R-6** — None.
+- **R-6** — `src/fts.workers.test.ts` "returns the row with the lowest bm25() value first for type issue", the same for "… for type diff".
 - **R-7** — `src/fts.workers.test.ts` "re-segments migration-seeded rows in batches, resumably and idempotently", "reports an exhausted scan on an empty range".
 
 ## Implementation
