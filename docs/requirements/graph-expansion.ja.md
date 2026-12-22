@@ -26,26 +26,26 @@
 
 ## 合格条件
 
-- **R-1** — 未。
+- **R-1** — 本文に現れた既知の slug ごとに、相手の vector ID へ向く `mention` エッジが 1 本できる。より長い slug の一部、自分自身、知らない slug、別の repository のページにはできない。索引し直すとエッジが置き換わる。model は埋め込みにしか使わない。
 - **R-2** — 5 つの関係ラベルが、同じ repository・別 repository の相手とともに読まれる。節の外の行、次の見出しの後、コードフェンスの中、知らない語、リスト以外の行、自分自身への参照からはエッジができない。本文を編集するとエッジが置き換わり、節が消えるとエッジも消える。削除の後、両方向のエッジが残らない。Wiki の言及エッジは関係エッジの書き換えで変わらない。
   - 失敗時: エッジの書き込みが失敗しても item の取り込みは成功する。
 - **R-3** — 1 hop・2 hop で関係を種類つきで辿れる。最上位がエッジを持つ issue へのコメントのとき、エッジの先が `graph_results` に出て、issue 自身は出ない。
-- **R-4** — `graph_expand: false` の応答に `graph_results` が無く、`results` は従来と同じ。
+- **R-4** — `graph_expand: false` の応答に `graph_results` が無く、`results` は `true` のときと同じ。グラフの表も読まない。`graph_expand` を省いたときも同じ。
 - **R-5** — 関係軸の要素に score が無く、起点と hop の距離を持つ。キーワード軸と関係軸の分け方と読み分けが契約と説明に載っている。
 - **R-6** — issue / PR の行が開ける URL と `owner/repo#n` を持ち、Wiki の行は URL・path・タイトルを持つ。path の無い行のタイトルは vector ID になる。
-- **R-7** — issue と PR の本文から、バッチをまたいで関係エッジができる。ほかの種類の行は読まない。タイトルの行を本文として読まない。切れた item の既存のエッジは残る。2 回目の実行でも同じエッジになる。Wiki の作り直しは変わらない。
+- **R-7** — issue と PR の本文から、バッチをまたいで関係エッジができる。ほかの種類の行は読まない。タイトルの行を本文として読まない。切れた item の既存のエッジは残る。2 回目の実行でも同じエッジになる。Wiki の作り直しは、消えたエッジを戻し、本文に無いエッジを消す。GitHub も model も呼ばず、ほかの repository に触れない。
 
 ## 確認方法
 
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — 未。
+- **R-1** — `src/graph-wiki.workers.test.ts` 「wiki mention edges at indexing」。未索引の相手へのエッジは記録されず、要求と食い違っている（[#354](https://github.com/Liplus-Project/github-rag-mcp/issues/354)）。
 - **R-2** — `src/graph.test.ts` 全件。`src/graph.workers.test.ts` 「writes one typed edge per line and traverses them with the relation as path kind」、「replaces the edges on a body edit and clears them when the section is gone」、「deleteEdgesForVector removes both the item's own edges and the edges pointing at it」、「leaves wiki mention edges alone: the two writers never share a source vector ID」。`src/poller.test.ts` 「rebuilds edges for embedded items only, from the fetched body」、「does not let a failed edge write fail the item」。webhook 側は [Webhook 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/webhook-ingestion.ja.md) R-9。
 - **R-3** — `src/graph.workers.test.ts` 「writes one typed edge per line and traverses them with the relation as path kind」、「reaches the issue's related-issue edges when the top result is a comment」、「adds each parent once, names none already in the results, and adds none for non-comment rows」。2 hop は `src/memory-e2e.workers.test.ts` 「issue Related Issues edges: url/title/graph_from, confirmed cross-repository two-hop path, rolled_back」。
-- **R-4** — 未。
+- **R-4** — `src/graph-wiki.workers.test.ts` 「graph_expand off」。
 - **R-5** — `src/mcp-stateless-contract.test.ts` 「publishes the keyword / relationship axis split with its triage rule」、「carries no ranker score of any kind」、「keeps origin and hop distance as the axis's own ordering context」。
 - **R-6** — `src/mcp-stateless-contract.test.ts` 「gives an issue / PR row an openable url and its owner/repo#n name」、「resolves the wiki surface: url, path field, title」、「falls back to the vector id as title when the row carries no path」、「inlines content only when the caller asked for it」。
-- **R-7** — `src/graph.workers.test.ts` 「rebuilds edges from the stored body of issues and PRs, batch by batch」、「does not read the title line as the body」、「leaves a truncated item's edges alone instead of rebuilding them from a cut body」、「skips a row stored under another vector ID than the item's current one」。Wiki の作り直しは未。
+- **R-7** — `src/graph.workers.test.ts` 「rebuilds edges from the stored body of issues and PRs, batch by batch」、「does not read the title line as the body」、「leaves a truncated item's edges alone instead of rebuilding them from a cut body」、「skips a row stored under another vector ID than the item's current one」。Wiki の作り直しは `src/graph-wiki.workers.test.ts` 「/admin/backfill-edges for the wiki」。長い Wiki ページのエッジが作り直しで減る食い違いは [#354](https://github.com/Liplus-Project/github-rag-mcp/issues/354)。
 
 ## 実現
 
