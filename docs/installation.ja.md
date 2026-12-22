@@ -260,6 +260,18 @@ POST /admin/reset-hashes?repo=owner/repo
 
 対象は repository の全種類（issue / PR、release、コメント、review、文書、Wiki、commit diff）で、すべて埋め込み直す。全文索引の行はその場で消え、後の cron が 1 run ごとの上限の中で戻していく。特に commit diff は 1 時間に最大 5 commit ずつ過去へ遡るので、履歴の長い repository では戻るまで何日もかかる。その間、ベクトル検索の側は元の行のまま使える。
 
+### repository の名前が変わったとき
+
+索引は repository 名を鍵にしているので、新しい名前では最初から取り込み直しになる。
+
+1. `POLL_REPOS` を新しい名前に変えて deploy する。
+2. 旧名の分を消す。戻せないので、先に `dry_run=true` で数を確かめる。応答の `done` が `true` になるまで繰り返す。
+
+```text
+POST /admin/purge-repo?repo=owner/old-name&dry_run=true
+POST /admin/purge-repo?repo=owner/old-name
+```
+
 ## 10. commit diff の欠損期間を再走査する（gap backfill）
 
 ある期間の commit diff が欠けている場合（旧版 poller が取りこぼした、あるいは特定 commit が失敗し続けて watermark が止まっている場合）、diff poller の watermark を巻き戻す。次回 `:30` cron が `since` 以降を古い側から順に、取りこぼしなく再走査する。

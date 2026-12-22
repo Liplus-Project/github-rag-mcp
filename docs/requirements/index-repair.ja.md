@@ -13,6 +13,7 @@
 - **R-5 diff の watermark の移動** — `POST /admin/diff-watermark?repo=…&since=…[&phase=forward|backfill]` は、指定した段の diff の watermark を `since` に置く。`since` が無いか読めなければ 400。
 - **R-6 再索引のやり直し** — `POST /admin/reset-hashes` は、repository の FTS5 の行を全種類消し、同じ種類すべての変更検出の状態（issue / PR・release・コメント・review の本文 hash、文書と diff の記録、Wiki の本文 hash、すべての watermark と cursor）を消す。その後の cron が、1 run ごとの上限の中で全件を埋め込み直す。
 - **R-7 資料の識別の補修** — `POST /admin/backfill-source-identities` は、構造化ストアの既存のイベント ID から、索引の行のコメント・review の識別を上限付きで補う。GitHub の再取得や埋め込みは行わない。失敗したときは cursor を動かさない。
+- **R-8 使わなくなった repository 名の削除** — `POST /admin/purge-repo` は、指定した名前の行を vector・全文索引・関係エッジ（その名前からのものと、消す行へ向くもの）・構造化ストア（記録と watermark）からすべて消す。検索の利用記録は消さない。`POLL_REPOS` にある名前は 409 で拒む。1 回の上限は行の数で既定 500・最大 500 で、`done` になるまで繰り返し呼ぶ。vector の削除に失敗した行は残し、呼び直せば続きから消える。`dry_run=true` は消さずに数だけを報告する。
 
 ほかの面の管理 endpoint は各ページにある: `/admin/backfill-wiki`（[Wiki 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.ja.md)）、`/admin/backfill-fts-segments`（[全文索引](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.ja.md)）、`/admin/backfill-edges`（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md)）、`/admin/backfill-doc-sparse` と `/admin/doc-sparse-stats`（[文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md)）。
 
@@ -30,6 +31,7 @@
 - **R-5** — 指定した段の watermark だけが `since` の時刻（UTC）に動き、もう一方は変わらない。`phase` の省略は `forward`。`since` が無い・空・読めないとき、`phase` が不明なときは 400 で、どちらも動かない。
 - **R-6** — 指定した repository の issue / release の本文 hash・文書と diff の記録・Wiki の本文 hash・watermark と cursor・FTS5 の行が消え、ほかの repository のものは残る。Wiki のページの記録そのものは残る。内容の変わっていない Wiki のページと、遡りを終えた commit diff が、その後の cron で再び索引される。
 - **R-7** — 未変更の旧行の識別が補われ、再実行しても結果が同じ。
+- **R-8** — 上限で区切って呼び重ねると、指定した名前のものが 4 面すべてから消え、似た名前の repository のものは変わらない。vector の削除が失敗すると、行も記録も変わらない。巡回中の名前（大文字小文字違いを含む）と範囲外の引数では何も消えない。`dry_run` は数だけを返す。
 
 ## 確認方法
 
@@ -42,6 +44,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-5** — `src/admin.workers.test.ts` 「/admin/diff-watermark」。運用ではレスポンスの `watermarkKey` と `lastPolledAt` で観測できる。
 - **R-6** — `src/admin.workers.test.ts` 「/admin/reset-hashes」。cron での埋め込み直しまで通して見るのは Wiki と diff。ほかの種類は消去までを確かめ、hash や記録が無いときに取り込むことは [定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) のテストが見る。
 - **R-7** — `src/memory-e2e.workers.test.ts` 「bounded historical ID backfill repairs unchanged stored events atomically and idempotently」、「event IDs repair unchanged legacy rows without embeddings, and versions/events never alias」。
+- **R-8** — `src/purge-repo.workers.test.ts` 全件。
 
 ## 実現
 
@@ -49,6 +52,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - [src/backfill-issue-index.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-issue-index.ts) — 欠けた issue / PR の取り込み
 - [src/backfill-issue-state.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-issue-state.ts) — state の修復
 - [src/purge-legacy.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/purge-legacy.ts) — 移行前の vector の削除
+- [src/purge-repo.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/purge-repo.ts) — 使わなくなった repository 名の削除
 - [src/pipeline/legacy-vector-id.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/pipeline/legacy-vector-id.ts) — 旧形式の vector ID
 - [src/backfill-source-identities.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/backfill-source-identities.ts) — 資料の識別の補修
 - [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — watermark と hash の消去
