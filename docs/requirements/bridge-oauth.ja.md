@@ -23,7 +23,7 @@
 
 - **R-1** — 広告のあるサーバーで文書が登録の代わりに使われ、refresh もその client ID を保つ。事前確認は実際の認可要求で、redirect を追わない。事前確認の失敗や想定外の応答では登録に移る。広告の無いサーバーでは事前確認をしない。
 - **R-2** — 要る redirect URI をすべて含む登録（上位集合を含む）は再利用され、別の port の古い登録、1 つでも欠ける登録、壊れた登録は置き換えられる。
-- **R-3** — 有効な既存の credential と、別プロセスが更新したファイルがブラウザーなしで使われる。
+- **R-3** — 有効な既存の credential と、別プロセスが更新したファイルがブラウザーなしで使われる。token と登録のファイルは、書き終えた別のファイルとの入れ替えで更新され、入れ替えの直前まで元の内容が読める。入れ替えに失敗しても元の内容が残り、一時ファイルを残さない。
 - **R-4** — 401 の後、同じディスクの token が除かれ、待機中に別プロセスが置いた token が受け入れられる。401 は拒否された token を使い直さずに refresh する。最後の再試行で送った bearer も無効にされ、新しい token は拒否されない。
 - **R-5** — 別プロセスが登録を変えた後も、token を発行した client で refresh する。広告のあるサーバーでも、既存の登録済み token と `client_id` の無い記録はそれぞれの client に残る。
 - **R-6** — 同時の呼び出しが 1 つのブラウザーの flow を始め、その flow を待ち続ける。pending の呼び出しが戻った後の timeout は観測されるまで保持され、その後の再試行は新しい flow を始める。refresh の失敗の後に遅れて完了した認可の token が、次の呼び出しで使われる。
@@ -35,7 +35,7 @@ CI テストは `mcp-server/` の `npm test`（`node --test`）で実行する�
 
 - **R-1** — `mcp-server/test/oauth.test.js` 「an advertised document is used in place of registration, and refresh keeps that client id」、「the probe asks the real authorization request without following its redirect」、「registration takes over when an advertising server ${name}」、「${name} goes straight to registration without a probe」。
 - **R-2** — `mcp-server/test/oauth-client-registration.test.js` 全件。
-- **R-3** — `mcp-server/test/oauth.test.js` 「valid existing credentials and another process's file update are used without a browser」。原子的な置き換えは未。
+- **R-3** — `mcp-server/test/oauth.test.js` 「valid existing credentials and another process's file update are used without a browser」。`mcp-server/test/oauth-storage.test.js` 全件。
 - **R-4** — `mcp-server/test/oauth.test.js` 「401 excludes the same disk token and accepts another process's replacement while pending」、「401 silently refreshes instead of reusing the rejected access token」、「a rejected access token returned again by refresh is not adopted」、「a 401 invalidates the bearer actually sent, including a final retry, without rejecting a newer token」、「an external replacement during refresh failure is used without opening a browser」、「refresh does not overwrite an external replacement saved while the request was in flight」。
 - **R-5** — `mcp-server/test/oauth.test.js` 「refresh uses the token's issuing client even after another process changes registration」、「an advertising server leaves an existing registered token on its issuing client」、「an advertising server leaves a record without a client id on the shared registration」、「a registered token that can no longer refresh moves to the document on its next authorization」、「a document token refused after the server stopped advertising falls back to registration」。
 - **R-6** — `mcp-server/test/oauth.test.js` 「concurrent calls start one browser flow and keep polling that same flow」、「a timeout after the pending caller returned is retained until observed, then retry starts a new flow」、「failed refresh followed by delayed authorization uses saved token on the next call」、「a pending listener error is retained for the next call」。
