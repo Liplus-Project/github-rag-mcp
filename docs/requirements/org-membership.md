@@ -22,7 +22,7 @@ Allow only active members of one GitHub organization to sign in to the Worker an
 
 - **R-1** — `Liplus-Project` is asked by default, and the `LOGIN_ORG` value when set.
 - **R-2** — At sign-in, the default organization is queried with the Worker's read token. Only an active membership with the same ID passes.
-- **R-3** — Non-member and pending-invitation sign-ins get `access_denied` without a code; a sign-in whose membership cannot be confirmed is refused.
+- **R-3** — Non-member and pending-invitation sign-ins get `access_denied` without a code; a sign-in whose membership cannot be confirmed is refused. After any of these refusals, with the GitHub token already obtained, the KV content is unchanged and the token appears in no response header.
 - **R-4** — An already issued grant stops at its next refresh, and the grant itself is unchanged. An unconfirmed refresh is refused. A registered client's refresh gets the same check. Non-members get `invalid_grant`, unconfirmed checks 503.
 - **R-5** — 404 is a non-member; 403, 401, 500, 502, network errors and unreadable bodies are unconfirmed. No credential, an invalid `LOGIN_ORG`, a login that is not an account name, or no obtainable installation token refuse without making the query.
 
@@ -32,7 +32,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
 - **R-1** — `src/org-membership.test.ts` "defaults to Liplus-Project and takes LOGIN_ORG when set".
 - **R-2** — `src/org-membership.test.ts` "asks the membership of the configured organization with the Worker's read token", "admits only an active membership of the same user id". `src/oauth-cimd.workers.test.ts` "asks the default organization with the Worker's read token at sign-in".
-- **R-3** — `src/oauth-cimd.workers.test.ts` "refuses a non-member's sign-in with access_denied and no code", "refuses a pending invitation as it refuses a non-member", "refuses sign-in when membership cannot be confirmed". Not storing the token: none.
+- **R-3** — `src/oauth-cimd.workers.test.ts` "refuses a non-member's sign-in with access_denied and no code", "refuses a pending invitation as it refuses a non-member", "refuses sign-in when membership cannot be confirmed", "stores nothing for a refused sign-in, the GitHub token included".
 - **R-4** — `src/oauth-cimd.workers.test.ts` "stops an already issued grant at its next refresh, and leaves the grant untouched", "refuses a refresh when membership cannot be confirmed", "applies the same check to a registered client's refresh". `src/org-membership.test.ts` "answers a non-member's refresh with invalid_grant and an unconfirmed one with 503".
 - **R-5** — `src/org-membership.test.ts` "reads 404 as not a member", "reads %i as unconfirmed" (403 / 401 / 500 / 502), "reads a network failure or an unreadable body as unconfirmed", "refuses without asking when no read credential is configured", "refuses without asking when LOGIN_ORG is not an organization name", "refuses without asking for a login that is not an account name", "refuses when the App installation token cannot be obtained".
 

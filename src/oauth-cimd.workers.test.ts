@@ -656,6 +656,38 @@ describe("organization membership (issue #320)", () => {
     expect(landed.searchParams.has("code")).toBe(false);
   });
 
+  it("stores nothing for a refused sign-in, the GitHub token included", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const kv = (env as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV;
+    // The whole store, not a search for the token: a grant's props are encrypted.
+    const stored = async () => {
+      const { keys, list_complete } = await kv.list();
+      expect(list_complete).toBe(true);
+      return Promise.all(keys.map(async ({ name }) => [name, await kv.get(name)]));
+    };
+    const answers: Array<[string, () => Response]> = [
+      ["access_denied", () => new Response("Not Found", { status: 404 })],
+      ["access_denied", () => Response.json({ state: "pending", user: { id: nextGitHubUser } })],
+      ["temporarily_unavailable", () => new Response("upstream", { status: 502 })],
+    ];
+    const member = membershipAnswer;
+    for (const [error, answer] of answers) {
+      membershipAnswer = answer;
+      const before = await stored();
+      const response = await callbackAfterApproval();
+      expect(new URL(response.headers.get("Location")!).searchParams.get("error")).toBe(error);
+      expect(outbound).toContain("https://github.com/login/oauth/access_token");
+      expect(await stored()).toEqual(before);
+      expect(JSON.stringify([...response.headers])).not.toMatch(/gh[ur]_/);
+    }
+
+    // The same comparison does see an accepted sign-in.
+    membershipAnswer = member;
+    const before = await stored();
+    await callbackAfterApproval();
+    expect((await stored()).length).toBeGreaterThan(before.length);
+  });
+
   it("stops an already issued grant at its next refresh, and leaves the grant untouched", async () => {
     const tokens = await exchange(BRIDGE_CLIENT_ID, redirectUri, await completeAuthorization(BRIDGE_CLIENT_ID, redirectUri));
     membershipAnswer = () => new Response("Not Found", { status: 404 });

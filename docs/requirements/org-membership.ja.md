@@ -22,7 +22,7 @@ Worker にサインインして索引を読めるのを、1 つの GitHub 組織
 
 - **R-1** — 既定で `Liplus-Project` が、`LOGIN_ORG` があればその値が問われる。
 - **R-2** — サインイン時に既定の組織へ Worker の読み取り token で問い合わせが出る。active で同じ ID のメンバーシップだけが通る。
-- **R-3** — 非メンバーと招待中のサインインは code なしの `access_denied`、確認できないときのサインインは拒否される。
+- **R-3** — 非メンバーと招待中のサインインは code なしの `access_denied`、確認できないときのサインインは拒否される。どの拒否でも、GitHub の token を取得した後で KV の中身が変わらず、token が応答のヘッダーに出ない。
 - **R-4** — 発行済みの grant が次の refresh で止まり、grant そのものは変わらない。確認できない refresh は拒否される。登録済み client の refresh にも同じ判定が働く。非メンバーは `invalid_grant`、確認できないときは 503。
 - **R-5** — 404 は非メンバー、403・401・500・502、通信エラー、読めない本文は確認不能として扱われる。credential が無い、`LOGIN_ORG` が不正、login がアカウント名でない、インストールトークンを取得できないときは問い合わせを出さずに拒否する。
 
@@ -32,7 +32,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 - **R-1** — `src/org-membership.test.ts` 「defaults to Liplus-Project and takes LOGIN_ORG when set」。
 - **R-2** — `src/org-membership.test.ts` 「asks the membership of the configured organization with the Worker's read token」、「admits only an active membership of the same user id」。`src/oauth-cimd.workers.test.ts` 「asks the default organization with the Worker's read token at sign-in」。
-- **R-3** — `src/oauth-cimd.workers.test.ts` 「refuses a non-member's sign-in with access_denied and no code」、「refuses a pending invitation as it refuses a non-member」、「refuses sign-in when membership cannot be confirmed」。token を保存しないことは未。
+- **R-3** — `src/oauth-cimd.workers.test.ts` 「refuses a non-member's sign-in with access_denied and no code」、「refuses a pending invitation as it refuses a non-member」、「refuses sign-in when membership cannot be confirmed」、「stores nothing for a refused sign-in, the GitHub token included」。
 - **R-4** — `src/oauth-cimd.workers.test.ts` 「stops an already issued grant at its next refresh, and leaves the grant untouched」、「refuses a refresh when membership cannot be confirmed」、「applies the same check to a registered client's refresh」。`src/org-membership.test.ts` 「answers a non-member's refresh with invalid_grant and an unconfirmed one with 503」。
 - **R-5** — `src/org-membership.test.ts` 「reads 404 as not a member」、「reads %i as unconfirmed」（403 / 401 / 500 / 502）、「reads a network failure or an unreadable body as unconfirmed」、「refuses without asking when no read credential is configured」、「refuses without asking when LOGIN_ORG is not an organization name」、「refuses without asking for a login that is not an account name」、「refuses when the App installation token cannot be obtained」。
 
