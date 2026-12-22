@@ -257,14 +257,14 @@ describe("the surfaces that read GitHub", () => {
     } as unknown as Env;
   }
 
-  const cron = (expression: string) =>
+  const cron = (expression: string, target = workerEnv()) =>
     handleScheduled(
       { cron: expression, scheduledTime: Date.now() } as ScheduledController,
-      workerEnv(),
+      target,
       {} as ExecutionContext,
     );
 
-  const push = () =>
+  const push = (target = workerEnv()) =>
     handlePushEvent(
       {
         repository: { full_name: REPO, default_branch: "main" },
@@ -272,15 +272,15 @@ describe("the surfaces that read GitHub", () => {
         head_commit: { id: "c1" },
         commits: [{ id: "c1", added: ["a.md"], modified: [], removed: [] }],
       },
-      workerEnv(),
-      workerEnv().ISSUE_STORE.get("id" as unknown as DurableObjectId),
+      target,
+      target.ISSUE_STORE.get("id" as unknown as DurableObjectId),
     );
 
   const surfaces: Array<[string, () => Promise<unknown>]> = [
     ["light cron", () => cron("0 * * * *")],
     ["comments cron", () => cron("15 * * * *")],
     ["diffs cron", () => cron("30 * * * *")],
-    ["push webhook", push],
+    ["push webhook", () => push()],
     ["purge-legacy", () => purgeLegacyDocVectors(REPO, workerEnv(), { dryRun: true })],
     ["backfill-issue-state", () => backfillIssueState(REPO, workerEnv(), { dryRun: true })],
     ["backfill-issue-index", () => backfillIssueIndex(REPO, workerEnv(), { dryRun: true })],
@@ -321,6 +321,108 @@ describe("the surfaces that read GitHub", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     },
   );
+
+  /** GitHub answers that give every surface something to store. */
+  function populatedGitHub(url: string): Response {
+    const { pathname } = new URL(url);
+    const at = new Date().toISOString();
+    const user = { login: "octo" };
+    if (pathname.includes("/git/trees/")) {
+      return Response.json({ sha: "t", truncated: false, tree: [{ path: "a.md", type: "blob", sha: "b1", size: 3 }] });
+    }
+    if (pathname.includes("/contents/") || pathname.includes("/git/blobs/")) {
+      return Response.json({ sha: "b1", size: 3, encoding: "base64", content: btoa("# A") });
+    }
+    if (pathname.endsWith("/comments") || pathname.endsWith("/reviews")) {
+      return Response.json([{
+        id: 5, body: "A comment", user, state: "APPROVED", path: "a.md", line: 1, commit_id: "c1",
+        created_at: at, updated_at: at, submitted_at: at,
+        issue_url: `https://api.github.com/repos/${REPO}/issues/7`,
+        pull_request_url: `https://api.github.com/repos/${REPO}/pulls/7`,
+      }]);
+    }
+    const issue = {
+      number: 7, title: "An issue", body: "Body", state: "open", labels: [], milestone: null, assignees: [],
+      created_at: at, updated_at: at, html_url: `https://github.com/${REPO}/issues/7`,
+    };
+    if (pathname.endsWith("/issues")) return Response.json([issue]);
+    if (pathname.includes("/issues/")) return Response.json(issue);
+    if (pathname.endsWith("/releases")) {
+      return Response.json([{
+        id: 1, tag_name: "v1", name: "v1", body: "Notes", prerelease: false, draft: false,
+        created_at: at, published_at: at, html_url: `https://github.com/${REPO}/releases/tag/v1`,
+      }]);
+    }
+    const commit = { sha: "c1", commit: { message: "A commit", author: { name: "octo", date: at }, committer: { date: at } } };
+    if (pathname.endsWith("/commits")) return Response.json([commit]);
+    if (pathname.includes("/commits/")) {
+      return Response.json({ ...commit, author: user, files: [{ filename: "a.md", status: "modified", patch: "+a", sha: "b1" }] });
+    }
+    return Response.json([]);
+  }
+
+  /** Everything handed to a binding: the KV, D1, Vectorize, the Durable Object and the model. */
+  function recordBindings(target: Env, sent: string[]): void {
+    const note = (name: string, ...args: unknown[]) => { sent.push(`${name} ${JSON.stringify(args)}`); };
+    const anyMethod = (name: string, answer: unknown) =>
+      new Proxy({}, {
+        get: (_target, method) => async (...args: unknown[]) => {
+          note(`${name}.${String(method)}`, ...args);
+          return answer;
+        },
+      });
+    const plain = target.ISSUE_STORE.get("id" as unknown as DurableObjectId);
+    const statement = {
+      bind: (...args: unknown[]) => { note("D1.bind", ...args); return statement; },
+      all: async () => ({ results: [] }),
+      first: async () => null,
+      run: async () => ({ meta: { changes: 0 } }),
+    };
+    Object.assign(target, {
+      OAUTH_KV: anyMethod("KV", null),
+      VECTORIZE: anyMethod("Vectorize", []),
+      AI: anyMethod("AI", { data: [[0.1]] }),
+      DB_FTS: {
+        prepare: (sql: string) => { note("D1.prepare", sql); return statement; },
+        batch: async (statements: unknown[]) => statements.map(() => ({ results: [], meta: { changes: 0 } })),
+      },
+      ISSUE_STORE: {
+        idFromName: (name: string) => { note("DO.idFromName", name); return "id"; },
+        get: () => ({
+          fetch: async (request: Request) => {
+            note(`DO.${request.method}`, request.url, [...request.headers], await request.clone().text());
+            return plain.fetch(request);
+          },
+        }),
+      },
+    });
+  }
+
+  it.each([
+    ["light cron", (e: Env) => cron("0 * * * *", e)],
+    ["comments cron", (e: Env) => cron("15 * * * *", e)],
+    ["diffs cron", (e: Env) => cron("30 * * * *", e)],
+    ["push webhook", (e: Env) => push(e)],
+    ["purge-legacy", (e: Env) => purgeLegacyDocVectors(REPO, e)],
+    ["backfill-issue-state", (e: Env) => backfillIssueState(REPO, e)],
+    ["backfill-issue-index", (e: Env) => backfillIssueIndex(REPO, e)],
+  ])("%s puts the installation token in no store, log or answer", async (_name, run) => {
+    const secrets = ["installation-token-", "eyJ", pkcs1Pem.split("\n")[1]];
+    const logs = [errorLog, vi.mocked(console.log), vi.mocked(console.warn)];
+    const refused = () => new Response("refused", { status: 500 });
+    for (const read of [populatedGitHub, refused]) {
+      const target = workerEnv();
+      const sent: string[] = [];
+      recordBindings(target, sent);
+      stubGitHub({ read });
+      const answer = await run(target).catch((err: unknown) => String(err));
+
+      expect(reads.at(-1)?.authorization).toMatch(/^Bearer installation-token-/);
+      if (read === populatedGitHub) expect(sent.filter((line) => !line.startsWith("DO.GET")).length).toBeGreaterThan(0);
+      const seen = [...sent, JSON.stringify(answer) ?? "", ...logs.map((log) => JSON.stringify(log.mock.calls))].join("\n");
+      for (const secret of secrets) expect(seen).not.toContain(secret);
+    }
+  });
 
   it("wiki cron makes no token request and runs without a usable App", async () => {
     const tokenRequest = vi.fn(() => new Response("", { status: 401 }));

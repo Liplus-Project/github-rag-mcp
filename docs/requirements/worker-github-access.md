@@ -23,7 +23,7 @@ Run the Worker's own GitHub reads (cron, push webhook, admin endpoints) on a tok
 - **R-1** — With the key registered, each path reads with an installation token from one token request. The JWT stays within the 10-minute limit.
 - **R-2** — Without a key, each path reads with `GITHUB_TOKEN` and no token request is made.
 - **R-3** — When no token can be obtained, each path reads nothing. With neither `GITHUB_TOKEN` nor a key, cron stops. Cron runs on the App alone.
-- **R-4** — The same token is used until five minutes before expiry, and a changed key or App asks again. After a failure a request is made again.
+- **R-4** — The same token is used until five minutes before expiry, and a changed key or App asks again. After a failure a request is made again. On every path, the token, the JWT and the key appear in nothing handed to KV, D1, Vectorize, the Durable Object or the model, nor in logs or return values, and the same holds when the GitHub read fails.
 - **R-5** — Token requests are counted even when every read renews the token. A cached token is not counted.
 - **R-6** — The Wiki cron runs without a usable App and makes no token request. `GITHUB_TOKEN` is used only for admin authentication and keyless reads.
 
@@ -34,7 +34,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`). In test names, `%s` ex
 - **R-1** — `src/github-app-auth.test.ts` "stays inside GitHub's 10-minute limit and tolerates clock skew", "exchanges an App JWT for the installation's token", "%s reads with the installation token from one token request".
 - **R-2** — `src/github-app-auth.test.ts` "returns GITHUB_TOKEN and makes no request", "%s keeps reading with GITHUB_TOKEN while no key is registered".
 - **R-3** — `src/github-app-auth.test.ts` "%s reads nothing when the token cannot be obtained", "cron runs on the App alone, and stops when no credential is configured".
-- **R-4** — `src/github-app-auth.test.ts` "reuses the token until five minutes before it expires", "does not reuse a token across a changed key or App", "asks again after a failure". Not writing it to storage: none.
+- **R-4** — `src/github-app-auth.test.ts` "reuses the token until five minutes before it expires", "does not reuse a token across a changed key or App", "asks again after a failure", "%s puts the installation token in no store, log or answer".
 - **R-5** — `src/run-budget.test.ts` "counts the App token request, and not a cached token", "counts token requests, even when every read renews the token".
 - **R-6** — `src/github-app-auth.test.ts` "wiki cron makes no token request and runs without a usable App", "leave env.GITHUB_TOKEN to admin authentication and the fallback mode".
 
