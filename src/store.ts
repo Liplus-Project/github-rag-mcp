@@ -983,16 +983,20 @@ export class IssueStore implements DurableObject {
 
   /**
    * Reset all state that controls re-embedding so that the next poll
-   * will regenerate embeddings for every issue, release, and doc in the repo.
+   * will regenerate embeddings for every item in the repo. The caller drops the
+   * repo's sparse rows of every type, so every type has to be re-ingested: a
+   * surface left out here loses its rows for good (issue #346).
    *
    * Resets:
    * - body_hash in issues table (cleared to '' so poller detects change)
    * - body_hash in releases table (cleared to '' so poller detects change)
    * - blob_sha in docs table (deleted rows so poller re-fetches all files)
-   * - diffs table (deleted rows — diffs are append-only, so no backfill happens
-   *   on subsequent pushes; historical backfill is out of scope for now)
-   * - Watermark entries for issues, releases, and docs (deleted so poller
-   *   re-fetches from the beginning, bypassing ETag / since skipping)
+   * - content_hash in wiki_docs table (cleared, not deleted: the record is what
+   *   lets the reap find a page that has since left the wiki)
+   * - diffs table (deleted rows, so the backward walk embeds each commit again)
+   * - Watermark entries of every surface (deleted so poller re-fetches from the
+   *   beginning, bypassing ETag / since skipping; for diffs that also reopens
+   *   the finished backward walk, and for the wiki it starts a new lap)
    *
    * Returns a summary object with counts of what was reset.
    */
@@ -1000,6 +1004,7 @@ export class IssueStore implements DurableObject {
     issueHashesReset: number;
     releaseHashesReset: number;
     docsDeleted: number;
+    wikiHashesReset: number;
     diffsDeleted: number;
     issueCommentHashesReset: number;
     prReviewHashesReset: number;
@@ -1018,6 +1023,11 @@ export class IssueStore implements DurableObject {
 
     const docsCursor = this.sql.exec(
       `DELETE FROM docs WHERE repo = ?`,
+      repo,
+    );
+
+    const wikiCursor = this.sql.exec(
+      `UPDATE wiki_docs SET content_hash = '' WHERE repo = ? AND content_hash != ''`,
       repo,
     );
 
@@ -1042,22 +1052,28 @@ export class IssueStore implements DurableObject {
     );
 
     // Delete all watermark namespaces: issues (repo), releases (releases:{repo}),
-    // docs (docs:{repo}), and the three comment/review surfaces
-    // (comments:{repo}, reviews:{repo}, review_comments:{repo}).
+    // docs (docs:{repo}), the three comment/review surfaces (comments:{repo},
+    // reviews:{repo}, review_comments:{repo}), both diff phases (diffs:{repo},
+    // diffs_backfill:{repo}), and the wiki cursor and lap (wiki:{repo}, wiki-lap:{repo}).
     const watermarksCursor = this.sql.exec(
-      `DELETE FROM watermarks WHERE repo IN (?, ?, ?, ?, ?, ?)`,
+      `DELETE FROM watermarks WHERE repo IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       repo,
       `releases:${repo}`,
       `docs:${repo}`,
       `comments:${repo}`,
       `reviews:${repo}`,
       `review_comments:${repo}`,
+      `diffs:${repo}`,
+      `diffs_backfill:${repo}`,
+      `wiki:${repo}`,
+      `wiki-lap:${repo}`,
     );
 
     return {
       issueHashesReset: issuesCursor.rowsWritten,
       releaseHashesReset: releasesCursor.rowsWritten,
       docsDeleted: docsCursor.rowsWritten,
+      wikiHashesReset: wikiCursor.rowsWritten,
       diffsDeleted: diffsCursor.rowsWritten,
       issueCommentHashesReset: issueCommentsCursor.rowsWritten,
       prReviewHashesReset: prReviewsCursor.rowsWritten,

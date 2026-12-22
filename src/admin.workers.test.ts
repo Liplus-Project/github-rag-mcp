@@ -213,7 +213,9 @@ describe("/admin/diff-watermark", () => {
 });
 
 describe("/admin/reset-hashes", () => {
-  const WATERMARKS = ["", "releases:", "docs:", "comments:"];
+  const WATERMARKS = [
+    "", "releases:", "docs:", "comments:", "diffs:", "diffs_backfill:", "wiki:", "wiki-lap:",
+  ];
   /** A word only this repository's row holds. */
   const word = (repo: string) => repo.replace(/\W/g, "");
 
@@ -227,6 +229,13 @@ describe("/admin/reset-hashes", () => {
       bodyHash: "release-hash", createdAt: AT, publishedAt: AT,
     });
     await put("/upsert-doc", { repo, path: "docs/a.md", blobSha: "blob", updatedAt: AT });
+    await put("/upsert-wiki-doc", {
+      repo, pageName: "Page", extension: "md", contentHash: "wiki-hash", updatedAt: AT,
+    });
+    await put("/upsert-diff", {
+      repo, commitSha: "c1", filePath: "src/a.ts", fileStatus: "modified", commitDate: AT,
+      commitAuthor: "octo", blobShaBefore: null, blobShaAfter: "b1", indexedAt: AT,
+    });
     for (const prefix of WATERMARKS) {
       await put("/watermark", { repo: `${prefix}${repo}`, lastPolledAt: AT, etag: "etag" });
     }
@@ -243,6 +252,8 @@ describe("/admin/reset-hashes", () => {
       issueHash: (await read<{ bodyHash: string }>("/issue", { repo, number: "1" }))?.bodyHash,
       releaseHash: (await read<{ bodyHash: string }>("/release", { repo, tag_name: "v1" }))?.bodyHash,
       doc: (await read<{ blobSha: string }>("/doc", { repo, path: "docs/a.md" }))?.blobSha,
+      wikiHash: (await read<{ contentHash: string }>("/wiki-doc", { repo, page: "Page" }))?.contentHash,
+      diffs: (await read<unknown[]>("/diffs", { repo, commit_sha: "c1" }))?.length,
       watermarks: await Promise.all(
         WATERMARKS.map(async (prefix) => (await watermark(`${prefix}${repo}`)) !== null),
       ),
@@ -257,7 +268,7 @@ describe("/admin/reset-hashes", () => {
 
   const SEEDED = {
     issueHash: "issue-hash", releaseHash: "release-hash", doc: "blob",
-    watermarks: [true, true, true, true], rows: 1, matches: 1,
+    wikiHash: "wiki-hash", diffs: 1, watermarks: WATERMARKS.map(() => true), rows: 1, matches: 1,
   };
 
   it("clears one repository's hashes, doc records, watermarks and FTS5 rows, and no other's", async () => {
@@ -273,8 +284,57 @@ describe("/admin/reset-hashes", () => {
     expect(await response.json()).toMatchObject({ repo });
     expect(await state(repo)).toEqual({
       issueHash: "", releaseHash: "", doc: undefined,
-      watermarks: [false, false, false, false], rows: 0, matches: 0,
+      wikiHash: "", diffs: 0, watermarks: WATERMARKS.map(() => false), rows: 0, matches: 0,
     });
     expect(await state(neighbour)).toEqual(SEEDED);
+  });
+
+  // Issue #346: these two lost their rows for good, since nothing re-ingested them.
+  it.each([
+    ["wiki", "45 * * * *", "wiki_doc"],
+    ["diffs", "30 * * * *", "diff"],
+  ])("lets the %s cron index an unchanged item again", async (surface, expression, type) => {
+    const repo = `synthetic/reset-${surface}`;
+    const commit = { sha: "c1", commit: { message: "m", author: { date: AT }, committer: { date: AT } } };
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith(".wiki.git/info/refs")) return new Response("refs");
+      if (url.pathname.endsWith("/wiki/_pages")) return new Response("");
+      if (url.pathname.endsWith("/Home.md")) return new Response("Unchanged body.");
+      // The forward phase asks from `since`; the backward one meets the commit.
+      if (url.pathname.endsWith("/commits")) return Response.json(url.searchParams.has("since") ? [] : [commit]);
+      if (url.pathname.endsWith("/commits/c1")) {
+        return Response.json({ ...commit, files: [{ filename: "src/a.ts", status: "modified", patch: "+a", sha: "b1" }] });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    let embeddings = 0;
+    const cron = async () => {
+      const ctx = createExecutionContext();
+      await worker.scheduled(
+        { cron: expression, scheduledTime: Date.now(), noRetry() {} } as ScheduledController,
+        {
+          ...env, DB_FTS: env.DB_FTS, ISSUE_STORE: env.ISSUE_STORE, GITHUB_TOKEN: TOKEN, POLL_REPOS: repo,
+          AI: { run: async () => { embeddings++; return { data: [[0.1]] }; } },
+          VECTORIZE: { upsert: async () => undefined, deleteByIds: async () => undefined },
+        } as never,
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+    };
+    const types = async () =>
+      (await env.DB_FTS.prepare("SELECT type FROM search_docs WHERE repo = ?").bind(repo).all<{ type: string }>())
+        .results.map((r) => r.type);
+
+    for (let run = 0; run < 3; run++) await cron();
+    expect(await types()).toEqual([type]);
+    expect(embeddings).toBe(1);
+
+    expect((await admin(`/admin/reset-hashes?repo=${repo}`)).status).toBe(200);
+    expect(await types()).toEqual([]);
+
+    for (let run = 0; run < 3; run++) await cron();
+    expect(await types()).toEqual([type]);
+    expect(embeddings).toBe(2);
   });
 });

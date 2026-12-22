@@ -11,7 +11,7 @@
 - **R-3 取り残した state の修復** — `POST /admin/backfill-issue-state` は、GitHub の `state=open` 一覧を全ページ読み、そこに無い索引済みの `open` 行を dense・sparse の両方で `closed` にする。埋め込みは作り直さない。修復は `open` → `closed` の一方向。一覧が打ち切られる（ページ上限に達する）ときは何もせず中断する。1 回の上限は既定 200・最大 1000 で、次の `cursor` を返す。dense の書き込みが失敗した行は sparse 側も `open` のまま残し、再実行で拾う。`dry_run=true` は数だけを報告する。
 - **R-4 移行前の vector の削除** — `POST /admin/purge-legacy-vectors` は、旧形式の文書の vector ID（`{repo}#doc-{path}`）を repository tree の `.md` と、本文で渡した `paths` から組み直して削除する。再埋め込みはしない。64 バイトを超える ID は送らない。1 回の上限は既定 500・最大 2000 で、次の `cursor` を返す。tree の一覧が打ち切られたときはそれを報告する。`dry_run=true` は削除せずに同じ候補の数を報告する。
 - **R-5 diff の watermark の移動** — `POST /admin/diff-watermark?repo=…&since=…[&phase=forward|backfill]` は、指定した段の diff の watermark を `since` に置く。`since` が無いか読めなければ 400。
-- **R-6 再索引のやり直し** — `POST /admin/reset-hashes` は、repository の issue / release の本文 hash・文書の記録・watermark を消し、その repository の FTS5 の行を消す。次の cron が全件を埋め込み直す。
+- **R-6 再索引のやり直し** — `POST /admin/reset-hashes` は、repository の FTS5 の行を全種類消し、同じ種類すべての変更検出の状態（issue / PR・release・コメント・review の本文 hash、文書と diff の記録、Wiki の本文 hash、すべての watermark と cursor）を消す。その後の cron が、1 run ごとの上限の中で全件を埋め込み直す。
 - **R-7 資料の識別の補修** — `POST /admin/backfill-source-identities` は、構造化ストアの既存のイベント ID から、索引の行のコメント・review の識別を上限付きで補う。GitHub の再取得や埋め込みは行わない。失敗したときは cursor を動かさない。
 
 ほかの面の管理 endpoint は各ページにある: `/admin/backfill-wiki`（[Wiki 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.ja.md)）、`/admin/backfill-fts-segments`（[全文索引](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.ja.md)）、`/admin/backfill-edges`（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md)）、`/admin/backfill-doc-sparse` と `/admin/doc-sparse-stats`（[文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md)）。
@@ -28,7 +28,7 @@
 - **R-3** — GitHub が `open` と示さない行だけが閉じられ、2 回目は何もしない。打ち切られた一覧からは答えない。GitHub のエラーを空の一覧と扱わない。Vectorize の読み取りはまとめて行い、一度に送る ID 数が上限を超えない。vector の無い行は数えた上で sparse 側の修復を止めない。
 - **R-4** — tree の `.md` から組み直した旧 ID だけが削除され、現行の ID と衝突しない。明示した path が先に扱われ、両方にある path は 1 回だけ。`dry_run` は本番と同じ候補を数える。上限で止まると `cursor` が返り、渡し続けると残りが消える。削除はまとめて呼ぶ。
 - **R-5** — 指定した段の watermark だけが `since` の時刻（UTC）に動き、もう一方は変わらない。`phase` の省略は `forward`。`since` が無い・空・読めないとき、`phase` が不明なときは 400 で、どちらも動かない。
-- **R-6** — 指定した repository の issue / release の本文 hash・文書の記録・watermark・FTS5 の行が消え、ほかの repository のものは残る。
+- **R-6** — 指定した repository の issue / release の本文 hash・文書と diff の記録・Wiki の本文 hash・watermark と cursor・FTS5 の行が消え、ほかの repository のものは残る。Wiki のページの記録そのものは残る。内容の変わっていない Wiki のページと、遡りを終えた commit diff が、その後の cron で再び索引される。
 - **R-7** — 未変更の旧行の識別が補われ、再実行しても結果が同じ。
 
 ## 確認方法
@@ -40,7 +40,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-3** — `src/backfill-issue-state.test.ts` 全件。`src/backfill-issue-state.workers.test.ts` 全件。
 - **R-4** — `src/purge-legacy.test.ts` 全件。
 - **R-5** — `src/admin.workers.test.ts` 「/admin/diff-watermark」。運用ではレスポンスの `watermarkKey` と `lastPolledAt` で観測できる。
-- **R-6** — `src/admin.workers.test.ts` 「/admin/reset-hashes」。消去までを確かめる。次の cron での埋め込み直しは未。wiki と diff の行が戻らない食い違いは [#346](https://github.com/Liplus-Project/github-rag-mcp/issues/346)。
+- **R-6** — `src/admin.workers.test.ts` 「/admin/reset-hashes」。cron での埋め込み直しまで通して見るのは Wiki と diff。ほかの種類は消去までを確かめ、hash や記録が無いときに取り込むことは [定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) のテストが見る。
 - **R-7** — `src/memory-e2e.workers.test.ts` 「bounded historical ID backfill repairs unchanged stored events atomically and idempotently」、「event IDs repair unchanged legacy rows without embeddings, and versions/events never alias」。
 
 ## 実現
