@@ -363,8 +363,8 @@ export function createRagMcpServer(env: Env): McpServer {
         "  2. Time-ordered activity scan: pass an empty (or omitted) query with sort=\"updated_desc\" or \"created_desc\"; " +
         "optionally narrow via since / until to list recent activity across every type. " +
         "With updated_desc, a response with truncated: true carries next_until: repeat the call with the since it " +
-        "reports and until set to next_until, until next_until is null, to read the rest of the window. A page may be empty and " +
-        "still carry next_until, and an entity may appear again on a later page. created_desc cannot be walked: next_until is null.\n" +
+        "reports and until set to next_until, until next_until is null, to read the rest of the window. A page may hold fewer than top_k " +
+        "entities, or none, and still carry next_until, and an entity may appear again on a later page. created_desc cannot be walked: next_until is null.\n" +
         "  3. Doc content fetch: pass include_content: true to inline the raw file content of top doc and wiki_doc results " +
         "(docs via GitHub Contents API, wiki_docs via raw.githubusercontent.com/wiki; capped at the first few rows of each).\n" +
         "  4. Stored-content fetch: pass vector_ids (the vector_id values carried by earlier results) to read back the " +

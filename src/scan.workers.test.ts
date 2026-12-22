@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
 import type { IssueStore } from "./store.js";
 import type { DiffRecord, DocRecord } from "./types.js";
-import { runScan, type ScanParams, type ScanResult } from "./scan.js";
+import { runScan, type ScanOutcome, type ScanParams, type ScanResult } from "./scan.js";
 
 /**
  * Scan mode against a real IssueStore (#194).
@@ -207,12 +207,37 @@ describe("scan mode: entity folding (#374)", () => {
   const comment = (commentId: number, number: number, updatedAt: string) => ({
     repo: REPO, commentId, number, author: "bob", bodyHash: "h", createdAt: updatedAt, updatedAt,
   });
+  const review = (reviewId: number, number: number, updatedAt: string) => ({
+    repo: REPO, reviewId, number, author: "bob", state: "APPROVED" as const, bodyHash: "h", submittedAt: updatedAt, updatedAt,
+  });
   async function storeWith(name: string, fill: (s: IssueStore) => void) {
     const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName(name));
     await runInDurableObject(stub, (s: IssueStore) => fill(s));
     return stub;
   }
   const base: ScanParams = { repo: REPO, topK: 10, sort: "updated_desc", since: at(0), until: at(10_000) };
+
+  /** Rows a page accounts for, folded ones included. */
+  const rowsIn = (out: ScanOutcome) => out.rows.reduce((n, r) => n + (r.same_entity?.count ?? 1), 0);
+
+  /** Follow next_until to the end of the window; `seen` holds every row, folded or not. */
+  async function walk(store: Awaited<ReturnType<typeof storeWith>>, topK: number) {
+    const id = (r: Pick<ScanResult, "type" | "comment_id" | "review_id" | "commit_sha" | "tag_name">) =>
+      `${r.type} ${r.comment_id ?? r.review_id ?? r.commit_sha ?? r.tag_name}`;
+    const seen = new Set<string>();
+    const pages: ScanOutcome[] = [];
+    let until: string | null = base.until!;
+    while (until !== null) {
+      const out: ScanOutcome = await runScan(store, { ...base, topK, until });
+      expect(out.rows.length).toBeLessThanOrEqual(topK);
+      expect(out.truncated).toBe(out.nextUntil !== null);
+      for (const row of out.rows) for (const r of [row, ...(row.same_entity?.others ?? [])]) seen.add(id(r));
+      if (out.nextUntil !== null) expect(out.nextUntil < until).toBe(true);
+      until = out.nextUntil;
+      expect(pages.push(out)).toBeLessThan(60);
+    }
+    return { seen, pages };
+  }
 
   it("folds an issue and its comments, keeping the newest row's own fields", async () => {
     const store = await storeWith("scan-fold-thread", (s) => {
@@ -297,12 +322,18 @@ describe("scan mode: entity folding (#374)", () => {
         s.upsertIssueComment(comment(100 + i, 1, at(100 - i)));
         s.upsertDiff(diff(at(70 - i), `sha${i}`, "src/a.ts"));
       }
+      s.upsertIssue(issue(2, at(80)));
     });
     const out = await runScan(store, { ...base, topK: 1 });
     expect(out.rows).toHaveLength(1);
     expect(out.rows[0].same_entity?.count).toBe(5);
-    // The diffs were read but lie below the floor, so they do not count as a second entity.
+    // The rest was read but lies below the floor, so it does not count as a second entity.
     expect(out).toMatchObject({ truncated: true, nextUntil: at(96) });
+
+    // The floor holds when a filter drops the capped surfaces' own rows.
+    const labelled = await runScan(store, { ...base, topK: 1, labels: ["bug"] });
+    expect(labelled.rows).toEqual([]);
+    expect(labelled).toMatchObject({ truncated: true, nextUntil: at(96) });
   });
 
   it("gives next_until for a page that filters emptied", async () => {
@@ -357,21 +388,99 @@ describe("scan mode: entity folding (#374)", () => {
       expected.add("release v1");
     });
 
-    const seen = new Set<string>();
-    const id = (r: Pick<ScanResult, "type" | "comment_id" | "commit_sha" | "tag_name">) =>
-      `${r.type} ${r.comment_id ?? r.commit_sha ?? r.tag_name}`;
-    let until: string | null = base.until!;
-    let pages = 0;
-    while (until !== null) {
-      const out = await runScan(store, { ...base, topK, until });
-      expect(out.rows.length).toBeLessThanOrEqual(topK);
-      expect(out.truncated).toBe(out.nextUntil !== null);
-      for (const row of out.rows) for (const r of [row, ...(row.same_entity?.others ?? [])]) seen.add(id(r));
-      if (out.nextUntil !== null) expect(out.nextUntil < until).toBe(true);
-      until = out.nextUntil;
-      expect(++pages).toBeLessThan(60);
+    const { seen, pages } = await walk(store, topK);
+    expect(pages.length).toBeGreaterThan(1);
+    expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
+    expect(seen.size).toBe(expected.size);
+  });
+
+  /** Newest `n` rows alternating between a comment on issue 1 and a review on PR 2. */
+  const alternate = (s: IssueStore, n: number, time: (i: number) => string) => {
+    for (let i = 0; i < n; i++) {
+      if (i % 2 === 0) s.upsertIssueComment(comment(1000 + i, 1, time(i)));
+      else s.upsertPRReview(review(1000 + i, 2, time(i)));
     }
-    expect(pages).toBeGreaterThan(1);
+  };
+
+  it("folds at most min(top_k * 5, 100) rows a page, even if that leaves fewer entities than top_k", async () => {
+    // 10 rows on each of two surfaces: neither reaches its own cap of 15.
+    const store = await storeWith("scan-pool", (s) => {
+      alternate(s, 20, (i) => at(100 - i));
+      s.upsertDiff(diff(at(10), "old", "src/a.ts"));
+    });
+    const first = await runScan(store, { ...base, topK: 3 });
+    expect(first.rows.map((r) => r.number)).toEqual([1, 2]);
+    expect(rowsIn(first)).toBe(15);
+    expect(first).toMatchObject({ truncated: true, nextUntil: at(86) });
+
+    const second = await runScan(store, { ...base, topK: 3, until: first.nextUntil! });
+    expect(second.rows.map((r) => r.type)).toEqual(["pr_review", "issue_comment", "diff"]);
+    expect(rowsIn(second)).toBe(6);
+    expect(second).toMatchObject({ truncated: false, nextUntil: null });
+  });
+
+  it("keeps the rows that share the time the pool stops at", async () => {
+    // Rows 14 to 17 share one time; the pool of 15 stops at the second of them.
+    const tied = (i: number) => at(i >= 13 && i <= 16 ? 50 : 100 - i);
+    const cut = await runScan(await storeWith("scan-pool-tie", (s) => alternate(s, 18, (i) => (i === 17 ? at(40) : tied(i)))), { ...base, topK: 3 });
+    expect(rowsIn(cut)).toBe(17);
+    expect(cut).toMatchObject({ truncated: true, nextUntil: at(50) });
+
+    // With nothing older than the tie, every row is on the page.
+    const whole = await runScan(await storeWith("scan-pool-tie-end", (s) => alternate(s, 17, tied)), { ...base, topK: 3 });
+    expect(rowsIn(whole)).toBe(17);
+    expect(whole).toMatchObject({ truncated: false, nextUntil: null });
+  });
+
+  it("stops the page at the newer of the pool's end and a surface's floor", async () => {
+    // Comments are capped with their floor at minute 72; the reviews between them end the pool sooner.
+    const pool = await runScan(await storeWith("scan-pool-newer", (s) => {
+      for (let i = 0; i < 20; i++) s.upsertIssueComment(comment(1000 + i, 1, at(100 - i * 2)));
+      for (let i = 0; i < 10; i++) s.upsertPRReview(review(2000 + i, 2, at(99 - i * 2)));
+    }), { ...base, topK: 3 });
+    expect(rowsIn(pool)).toBe(15);
+    expect(pool).toMatchObject({ truncated: true, nextUntil: at(86) });
+
+    // Issues are capped with their floor at minute 186 and dropped by state; what is left still overfills the pool.
+    const surface = await runScan(await storeWith("scan-floor-newer", (s) => {
+      for (let i = 0; i < 16; i++) s.upsertIssue(issue(100 + i, at(200 - i)));
+      for (let i = 0; i < 10; i++) {
+        s.upsertIssueComment(comment(1000 + i, 1, at(100 - i)));
+        s.upsertDiff(diff(at(80 - i), `sha${i}`, "src/a.ts"));
+      }
+    }), { ...base, topK: 3, state: "active" });
+    expect(surface.rows).toEqual([]);
+    expect(surface).toMatchObject({ truncated: true, nextUntil: at(186) });
+  });
+
+  it("cuts the pool by creation time under created_desc", async () => {
+    // Creation order is the reverse of update order.
+    const store = await storeWith("scan-pool-created", (s) => {
+      for (let i = 0; i < 10; i++) {
+        s.upsertIssueComment({ ...comment(1000 + i, 1, at(100 - i)), createdAt: at(200 + i) });
+        s.upsertPRReview({ ...review(2000 + i, 2, at(80 - i)), submittedAt: at(300 + i) });
+      }
+    });
+    const out = await runScan(store, { ...base, sort: "created_desc", topK: 3 });
+    expect(out.rows.map((r) => [r.number, r.created_at, r.same_entity?.count])).toEqual([[2, at(309), 10], [1, at(209), 5]]);
+    expect(out).toMatchObject({ truncated: true, nextUntil: null });
+  });
+
+  it.each([3, 20])("reaches every row when the pool, not a surface, ends each page (top_k %i)", async (topK) => {
+    // Each surface holds one row fewer than its cap; together they need several pages.
+    const cap = Math.min(topK * 5, 100);
+    const expected = new Set<string>();
+    const store = await storeWith(`scan-pool-walk-${topK}`, (s) => {
+      for (let i = 0; i < cap - 1; i++) {
+        const time = (offset: number) => at(5000 - i * 3 - offset);
+        s.upsertIssueComment(comment(1000 + i, 1, time(0)));
+        s.upsertPRReview(review(2000 + i, 2, time(1)));
+        s.upsertDiff(diff(time(2), `sha${i}`, "src/a.ts"));
+        for (const e of [`issue_comment ${1000 + i}`, `pr_review ${2000 + i}`, `diff sha${i}`]) expected.add(e);
+      }
+    });
+    const { seen, pages } = await walk(store, topK);
+    expect(pages.map(rowsIn)).toEqual([cap, cap, cap - 3]);
     expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
     expect(seen.size).toBe(expected.size);
   });

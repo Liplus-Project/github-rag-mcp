@@ -562,7 +562,7 @@ Returns:
 
 scan mode は候補行がゼロで取得元がすべて完了した場合だけ `repo` の存在を確認する。時間・type・path 等の条件を外し、structured store の全8テーブルを確認し、`search_docs` は使わない。窓外や別 type にだけ存在する repo は `filters_unmatched: []` となる。プローブ失敗や不正な応答では不一致を追加しない。scan mode で `path_prefix` の不一致は検出しない。
 
-scan mode も同じ実体の行を 1 件に畳み、`top_k` を実体数で数える。top-level には `truncated` と `next_until` を追加する。`truncated` は、窓が応答に載せた以上の行を持つとき true になる（endpoint が cap 一杯まで返した、または merge 後の実体数が `top_k` を超えた）。これが「該当なし」と「読み切れていない」を呼び出し側に区別させる: `next_until` を次の `until` にして、`null` になるまで遡ればよい（`created_desc` では遡れず、常に `null`）。両者を区別できない欠損調査ツールは、存在しない欠損を報告し実在する取り込みを見落とす——#178 の再検証で 1 日に 2 度踏んだ誤りがこれである。
+scan mode も同じ実体の行を 1 件に畳み、`top_k` を実体数で数える。top-level には `truncated` と `next_until` を追加する。`truncated` は、窓が応答に載せた以上の行を持つとき true になる（endpoint が cap 一杯まで返した、merge 後の行が 1 ページで畳む `min(top_k * 5, 100)` 行で切れた、または merge 後の実体数が `top_k` を超えた）。これが「該当なし」と「読み切れていない」を呼び出し側に区別させる: `next_until` を次の `until` にして、`null` になるまで遡ればよい（`created_desc` では遡れず、常に `null`）。両者を区別できない欠損調査ツールは、存在しない欠損を報告し実在する取り込みを見落とす——#178 の再検証で 1 日に 2 度踏んだ誤りがこれである。
 
 **保存済み本文の取得（`vector_ids`）.** 先行する結果が持つ `vector_id` を渡すと、索引がその行について既に保持している本文を返す。対象は索引済みの全 type——`issue` / `pull_request` / `issue_comment` / `pr_review` / `pr_review_comment` / `release` / `diff` / `doc` / `wiki_doc`。従来は `doc` と `wiki_doc` にしか本文を返す経路が無く、`search` であたりを付けたあと本文を読むには `gh` や grep での一往復が必要だった。本文は D1 から読む。GitHub API を新たに叩かず、subrequest も増えない。
 

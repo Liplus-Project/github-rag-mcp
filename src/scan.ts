@@ -124,8 +124,8 @@ export interface ScanOutcome {
   since: string;
   /**
    * True when the window holds rows beyond the ones returned — either a store
-   * endpoint filled its row cap, or the merged set held more than `topK`
-   * entities.
+   * endpoint filled its row cap, or the merged set held more rows than one
+   * page folds or more than `topK` entities.
    *
    * This is what separates "the window is empty" from "the window is bigger
    * than one response": a caller seeing `truncated: true` knows to walk
@@ -433,12 +433,31 @@ export async function runScan(
     sort === "created_desc" ? "created_at" : "updated_at";
   filtered.sort((a, b) => (b[sortKey] ?? "").localeCompare(a[sortKey] ?? ""));
 
-  // Folding lets a page reach past the floor, where a capped surface has unread
-  // rows; paging back from there would skip them. Leave those rows to a later
-  // page. The window is on updated_at, so this has no meaning for created_desc.
+  // The window is on updated_at, so only that order can be walked back through it.
   const pageable = sortKey === "updated_at";
-  const readTo = pageable ? floor : null;
-  if (readTo !== null) filtered = filtered.filter((r) => r.updated_at >= readTo);
+  let readTo = pageable ? floor : null;
+
+  // Fold at most one surface's worth of rows a page. Without this bound the
+  // folded rows of every surface could pile up in one response, past what a
+  // memory trace holds.
+  if (filtered.length > storeLimit) {
+    if (pageable) {
+      const end = filtered[storeLimit - 1].updated_at;
+      // Rows sharing the last time stay, so the page is cut only if older ones exist.
+      if (filtered[filtered.length - 1].updated_at < end) {
+        truncated = true;
+        if (readTo === null || end > readTo) readTo = end;
+      }
+    } else {
+      truncated = true;
+      filtered = filtered.slice(0, storeLimit);
+    }
+  }
+
+  // Below this point rows are missing from the page or were never read, and
+  // paging back from there would skip them. Leave what is there to a later page.
+  const pageFloor = readTo;
+  if (pageFloor !== null) filtered = filtered.filter((r) => r.updated_at >= pageFloor);
 
   // The serial keeps rows without an entity of their own (no `vector_id` here) apart.
   let serial = 0;
@@ -455,7 +474,7 @@ export async function runScan(
   const page = groups.slice(0, topK);
   const cut = groups.length > page.length;
   if (cut) truncated = true;
-  const nextUntil = cut && pageable ? page[page.length - 1].representative.updated_at : readTo;
+  const nextUntil = cut && pageable ? page[page.length - 1].representative.updated_at : pageFloor;
 
   return {
     rows: page.map((g) => ({ ...g.representative, ...entityFields(g.representative, g.others.map(toReference)) })),
