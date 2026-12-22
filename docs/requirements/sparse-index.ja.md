@@ -27,7 +27,7 @@
 - **R-3** — 引用符を含むトークン、空白だけの入力が正しく扱われる。
 - **R-4** — 日本語・英語とも、短い・中くらい・長いクエリのどれでも sparse 側の一致が残る。短いクエリでは全トークン一致の行が部分一致より上に来る。共通の語が助詞だけの文書は、本当に一致する文書より下に来る。どの長さでも共通のトークンを持たない文書は返らない。
 - **R-5** — repo・種類・path prefix の条件で候補が絞られ、`wiki_doc` の指定で絞らない場合の結果は変わらない。
-- **R-6** — 未（BM25 の向き）。順位への変換は [検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-3。
+- **R-6** — 自然言語側・trigram 側とも、BM25 の値が小さい行（検索語を多く含む行）から順に返り、件数で切ると最も小さい行が残る。順位への変換は [検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md) R-3。
 - **R-7** — 未分かち書きの行がまとめて分かち書きされ、2 回目の実行は何も書かない。範囲が空なら走査終了を報告する。
 
 ## 確認方法
@@ -39,7 +39,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-3** — `src/fts.test.ts` の escapeFtsQuery 群。`src/fts.workers.test.ts` 「tolerates punctuation in the query (token-less phrases)」、「returns [] for an empty / whitespace query (no MATCH)」。
 - **R-4** — `src/fts.workers.test.ts` 「ranks a real match above a document sharing only a particle (#186 relaxed tier)」、「keeps sparse hits at short / medium / long Japanese query lengths」、「keeps sparse hits at short / medium / long English query lengths」、「still returns nothing when the query shares no token at any length」、「keeps the strict (all-token) hit ahead of partial matches on a short query」、「deduplicates across tiers and still respects topK」、「does not match a Japanese phrase that shares no token」。
 - **R-5** — `src/fts.workers.test.ts` 「filters by repo」、「filters by type within a repo」、「narrows to wiki_doc without changing the unfiltered set」、「pre-filters doc candidates by repository-relative path prefix」、「matches the full slug exactly (no prefix or suffix match)」。
-- **R-6** — 未。
+- **R-6** — `src/fts.workers.test.ts` 「returns the row with the lowest bm25() value first for type issue」、同じく「… for type diff」。
 - **R-7** — `src/fts.workers.test.ts` 「re-segments migration-seeded rows in batches, resumably and idempotently」、「reports an exhausted scan on an empty range」。
 
 ## 実現

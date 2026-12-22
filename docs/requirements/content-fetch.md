@@ -22,24 +22,24 @@ Let the caller read the body of a row found by search with the same tool, withou
 ## Pass conditions
 
 - **R-1** — Bodies for rows of all nine types come back in one call.
-- **R-2** — With `vector_ids`, `query` and filters do not change the result.
+- **R-2** — With `vector_ids`, `query`, the sort order and filters do not change the result. 50 IDs are accepted and 51 rejected.
 - **R-3** — A body under the ceiling has `content_truncated: false`; a body at the ceiling `true`. Length counts characters, not bytes. A row with no body column returns an empty body.
 - **R-4** — Releases get their tag, docs their path, Wiki pages their slug, diffs their commit locator, inline review comments their diff locator, comments their parent number. Issue rows get no type-specific fields.
 - **R-5** — Unknown IDs go to `not_found` while the other rows return. The call succeeds when every ID is unknown. A repeated ID yields one row and a blank ID does not appear in `not_found`. An empty ID list issues no query.
-- **R-6** — None (`vector_id` on each search-mode result).
-- **R-7** — None.
+- **R-6** — Passing the `vector_id` of each search-mode result and each `same_entity.others` entry returns that row's body. Scan rows have no `vector_id`.
+- **R-7** — With six docs and six wiki pages, only the top five of each carry a body read from GitHub; the sixth and the issue row carry none. Without `include_content`, GitHub is not read.
 
 ## Verification
 
 CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/ci.yml`).
 
 - **R-1** — `src/fetch.workers.test.ts` "returns content for all nine surfaces in one call", "returns the non-doc bodies that had no retrieval path before #239".
-- **R-2** — None.
+- **R-2** — `src/hybrid-search.workers.test.ts` the thirteen "returns the named rows in the order given, ignoring …" tests (`query`, `sort`, each filter, `top_k`), "accepts 50 ids and rejects 51".
 - **R-3** — `src/fetch.test.ts` "reports the ingest ceiling so the caller can act on it", "marks a body short of the ceiling as whole", "marks a body at the ceiling as truncated", "counts characters, not bytes, so multi-byte bodies are not over-reported", "returns an empty body rather than throwing when the column is absent". `src/fetch.workers.test.ts` "states the source and the ceiling on every response", "flags a row stored at the ingest ceiling".
 - **R-4** — `src/fetch.test.ts` the per-type identity fields group. `src/fetch.workers.test.ts` "carries the per-type identity columns the schema holds".
 - **R-5** — `src/fetch.workers.test.ts` "returns the live rows and lists the unknown ids", "reports every id as missing when none resolve, rather than erroring", "de-duplicates repeated ids instead of returning the row twice", "drops blank ids rather than reporting them as missing rows", "returns an empty response for an empty id list without issuing a query".
-- **R-6** — `src/mcp-stateless-contract.test.ts` "publishes fetch mode as index-derived, truncated, and handle-keyed", `mcp-server/test/search-tool-schema.test.js` "vector_ids description states provenance, ceiling, and partial success" (contract and description).
-- **R-7** — None.
+- **R-6** — `src/mcp-stateless-contract.test.ts` "publishes fetch mode as index-derived, truncated, and handle-keyed", `mcp-server/test/search-tool-schema.test.js` "vector_ids description states provenance, ceiling, and partial success" (contract and description). `src/hybrid-search.workers.test.ts` "gives every result and folded row the id that fetch mode takes", the three "collects every surface in time order, without vector_id, when sort is …" tests (scan rows).
+- **R-7** — `src/hybrid-search.workers.test.ts` "inlines the live body of the top five docs and the top five wiki pages only", "reads nothing from GitHub and inlines nothing when it is omitted" (GitHub's responses are stand-ins).
 
 ## Implementation
 

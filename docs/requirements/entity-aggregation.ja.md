@@ -36,7 +36,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-1** — `src/aggregate.test.ts` の entityKey 群（「gives a doc row and every diff row of that file one key」、「keeps two files touched by ONE commit as two entities (referent, not event)」、「keeps the same path in two different repos apart (cross-repo copies are out of scope)」、「gives an issue and its top-level comments one key」、「gives a PR, its reviews and its inline review comments one key」、「keeps an issue and the PR that closes it as two entities」、「keeps wiki pages out of the file namespace」、「falls back to the row identity when the keying field is missing」）。
 - **R-2** — `src/aggregate.test.ts` 「keeps the highest-ranked row as representative and the rest as others」、「does not pin the newest version — an older diff ranked top stays the answer」。
 - **R-3** — `src/aggregate.test.ts` 「preserves rank order of the representatives」、「returns an empty array for an empty pool」、「`subagent への委譲はいつ必須になるのか`: doc + diff of one file collapse」、「`wiki sync sidebar integrity check`: one file across two commits collapses」。
-- **R-4** — 未（応答の形）。
+- **R-4** — `src/hybrid-search.workers.test.ts` 「lists an issue's comments under same_entity and leaves the other fields as they were」、「gives each folded diff its commit SHA」（search mode の応答）。
 - **R-5** — `src/aggregate.test.ts` の markRecency 群（「marks nothing for an issue and its comments (issue #269)」、「compares only diff/doc rows in a mixed group (issue #269)」、「marks older rows superseded and newest latest」、「marks nothing for a single row or equal timestamps」、「leaves unparsable timestamps unmarked」）。
 
 ## 実現
