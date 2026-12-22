@@ -338,16 +338,19 @@ describe("scan mode: entity folding (#374)", () => {
   });
 
   it.each([1, 2, 3, 20])("reaches every row of the window by following next_until (top_k %i)", async (topK) => {
-    // Comments fill their cap at every top_k here and fold into two issues, while
-    // the diffs and the release in and below their span are few and older.
+    // The comments hold twice the rows one read takes and fold into two issues. The
+    // diffs start just below the first read of them, between comments still unread,
+    // and are more entities than a page: a page that took them in would skip comments.
+    const cap = Math.min(topK * 5, 100);
+    const comments = 2 * cap + 10;
     const expected = new Set<string>();
     const store = await storeWith(`scan-walk-${topK}`, (s) => {
-      for (let i = 0; i < 230; i++) {
+      for (let i = 0; i < comments; i++) {
         s.upsertIssueComment(comment(1000 + i, 1 + (i % 2), at(1000 - i * 2)));
         expected.add(`issue_comment ${1000 + i}`);
       }
-      for (let i = 0; i < 12; i++) {
-        s.upsertDiff(diff(at(951 - i * 70), `sha${i}`, `src/${i % 3}.ts`));
+      for (let i = 0; i < topK + 8; i++) {
+        s.upsertDiff(diff(at(1000 - 2 * cap - 5 - i * 4), `sha${i}`, `src/${i % (topK + 5)}.ts`));
         expected.add(`diff sha${i}`);
       }
       s.upsertRelease({ repo: REPO, tagName: "v1", name: "v1", body: "", prerelease: false, bodyHash: "h", publishedAt: at(1), createdAt: at(1) });
@@ -366,7 +369,7 @@ describe("scan mode: entity folding (#374)", () => {
       for (const row of out.rows) for (const r of [row, ...(row.same_entity?.others ?? [])]) seen.add(id(r));
       if (out.nextUntil !== null) expect(out.nextUntil < until).toBe(true);
       until = out.nextUntil;
-      expect(++pages).toBeLessThan(300);
+      expect(++pages).toBeLessThan(60);
     }
     expect(pages).toBeGreaterThan(1);
     expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
