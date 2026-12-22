@@ -94,9 +94,9 @@ const EMPTY = { rows: 0, words: 0, edges: 0, records: TABLES.map(() => 0), marks
 
 describe("/admin/purge-repo", () => {
   it("removes one name from all four stores over bounded calls, and no other's", async () => {
-    const [old, neighbour] = ["synthetic/old-name", "synthetic/old-name-2"];
-    await seed(old);
-    await seed(neighbour);
+    // Neighbours on both sides in row order: the batch is cut by row number.
+    const [before, old, after] = ["synthetic/old", "synthetic/old-name", "synthetic/old-name-2"];
+    for (const repo of [before, old, after]) await seed(repo);
     expect(await state(old)).toEqual(SEEDED);
 
     const first = await (await purge(`repo=${old}&limit=2`)).json();
@@ -107,7 +107,8 @@ describe("/admin/purge-repo", () => {
     expect(second).toEqual({ repo: old, dryRun: false, rows: 1, edges: 1, records: TABLES.length + MARKS.length, remaining: 0, done: true });
     expect(deleted).toEqual([[`${old}#1`, `${old}#2`], [`${old}#3`]]);
     expect(await state(old)).toEqual(EMPTY);
-    expect(await state(neighbour)).toEqual(SEEDED);
+    expect(await state(before)).toEqual(SEEDED);
+    expect(await state(after)).toEqual(SEEDED);
 
     expect(await (await purge(`repo=${old}`)).json()).toMatchObject({ rows: 0, edges: 0, records: 0, done: true });
   });
