@@ -778,7 +778,7 @@ retrieval system はそれらを index する。source of truth を置き換え�
 - webhook update はできるだけ早く反映する
 - cron は drift を解消する
 - embedding failure は次回 retry 可能でなければならない
-- delete された issue / PR / release / doc は semantic index（Vectorize）と sparse index（D1 FTS5）の両方から削除する
+- delete された issue / PR / release / doc は semantic index（Vectorize）・sparse index（D1 FTS5）・structured store から削除する
 - commit diff は append-only なので delete 経路対象外
 
 ## Current Deployment Assumptions

@@ -278,18 +278,21 @@ describe("webhook ingestion R-3: issues, PRs and releases", () => {
       payload: (action: string, fields: Json) => ({ action, issue: issue(fields) }),
       id: () => vectorId(repo, 1), record: () => stored("issue", { number: "1" }),
       sibling: { number: 2 }, siblingId: () => vectorId(repo, 2),
+      siblingRecord: () => stored("issue", { number: "2" }),
     },
     {
       name: "pull request", event: "pull_request", title: "Issue title",
       payload: (action: string, fields: Json) => ({ action, pull_request: issue(fields) }),
       id: () => vectorId(repo, 1), record: () => stored("issue", { number: "1" }),
       sibling: { number: 2 }, siblingId: () => vectorId(repo, 2),
+      siblingRecord: () => stored("issue", { number: "2" }),
     },
     {
       name: "release", event: "release", title: "Release title",
       payload: (action: string, fields: Json) => ({ action, release: release(fields) }),
       id: () => releaseVectorId(repo, "v1.0.0"), record: () => stored("release", { tag_name: "v1.0.0" }),
       sibling: { tag_name: "v2.0.0" }, siblingId: () => releaseVectorId(repo, "v2.0.0"),
+      siblingRecord: () => stored("release", { tag_name: "v2.0.0" }),
     },
   ];
 
@@ -325,7 +328,7 @@ describe("webhook ingestion R-3: issues, PRs and releases", () => {
     expect(await search("aardvark", { labels: ["ready"], state: "closed", milestone: "M1", assignee: "synthetic-user" })).toEqual([id]);
   });
 
-  it.each(surfaces)("removes a deleted $name from both indexes and leaves the others", async (s) => {
+  it.each(surfaces)("removes a deleted $name from both indexes and the store and leaves the others", async (s) => {
     await deliver(s.event, s.payload("created", {}));
     await deliver(s.event, s.payload("created", s.sibling));
     expect(await search("aardvark")).toEqual([await s.id(), await s.siblingId()].sort());
@@ -335,7 +338,22 @@ describe("webhook ingestion R-3: issues, PRs and releases", () => {
     expect(response.status).toBe(202);
     expect([...vectors.keys()]).toEqual([await s.siblingId()]);
     expect(await search("aardvark")).toEqual([await s.siblingId()]);
+    expect((await s.record()).status).toBe(404);
+    expect((await s.siblingRecord()).status).toBe(200);
     expect(embedded).toHaveLength(2);
+  });
+
+  it("indexes a release re-created with the same tag and body after its deletion", async () => {
+    const id = await releaseVectorId(repo, "v1.0.0");
+    await deliver("release", { action: "published", release: release() });
+    await deliver("release", { action: "deleted", release: release() });
+    expect(await search("aardvark")).toEqual([]);
+
+    const response = await deliver("release", { action: "published", release: release({ id: 2 }) });
+
+    expect(((await response.json()) as Json).result).toMatchObject({ embedded: true, skippedUnchanged: false });
+    expect([...vectors.keys()]).toEqual([id]);
+    expect(await search("aardvark")).toEqual([id]);
   });
 });
 

@@ -191,13 +191,78 @@ async function fetchFileContent(
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+// ── Deletion ────────────────────────────────────────────────
+
+/** What a deletion delivery removes, and where its store record sits. */
+interface DeletionTarget {
+  event: string;
+  action: string;
+  /** Names the item in the log. */
+  label: string;
+  vectorId: string;
+  /** Store path and query of the item's record. */
+  storePath: string;
+  /** Index surfaces beyond Vectorize and FTS5. */
+  extraSurfaces?: Array<[surface: string, remove: () => Promise<unknown>]>;
+}
+
+/**
+ * Remove one item from every index surface, then its structured-store record.
+ *
+ * Each index surface is attempted even when another failed. The record is removed
+ * only once they are all gone, so a partial teardown stays identifiable. Every
+ * step accepts an item that is already gone: redelivering the same event
+ * completes the deletion. Nothing here schedules a retry.
+ *
+ * Returns the 503 to answer with when something was left behind, or null when
+ * the item is gone everywhere.
+ */
+async function deleteItem(
+  env: Env,
+  storeStub: DurableObjectStub,
+  target: DeletionTarget,
+): Promise<Response | null> {
+  const { event, action, label, vectorId: vid } = target;
+  const partial = { received: true, event, action, result: "partial_delete" };
+  const attempt = async (surface: string, remove: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await remove();
+      return true;
+    } catch (err) {
+      console.error(
+        `Webhook: failed to delete ${surface} for ${label} (${vid}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return false;
+    }
+  };
+
+  let indexGone = true;
+  for (const [surface, remove] of [
+    ["vector", () => env.VECTORIZE.deleteByIds([vid])],
+    ["FTS5 row", () => deleteFtsRow(env.DB_FTS, vid)],
+    ...(target.extraSurfaces ?? []),
+  ] as NonNullable<DeletionTarget["extraSurfaces"]>) {
+    if (!(await attempt(surface, remove))) indexGone = false;
+  }
+  if (!indexGone) return jsonResponse(503, { ...partial, canonical_retained: true });
+
+  const recordGone = await attempt("store record", async () => {
+    const response = await storeStub.fetch(
+      new Request(`http://store/${target.storePath}`, { method: "DELETE" }),
+    );
+    if (!response.ok) throw new Error(`Store deletion failed (status ${response.status})`);
+  });
+  return recordGone ? null : jsonResponse(503, partial);
+}
+
 // ── Per-event handlers ──────────────────────────────────────
 
 /**
  * Handle `issues.*` and `pull_request.*` webhook events.
  *
- * For deleted events: removes the vector from Vectorize, the D1 FTS5 row, and
- * every graph edge touching the item.
+ * For deleted events: removes the item through `deleteItem`, every graph edge
+ * touching it included.
  * For all other actions: upserts via the shared pipeline, then rebuilds the
  * item's related-issue edges when its body was embedded.
  */
@@ -217,37 +282,21 @@ async function handleIssueOrPREvent(
 
   const number = raw.number as number;
 
-  // Handle deletion: remove from Vectorize, D1 FTS5 and the graph edge table,
-  // then acknowledge. Diff rows are append-only and therefore not covered here.
+  // Handle deletion. Diff rows are append-only and therefore not covered here.
   // The edge teardown removes both directions: this item's own related-issue
   // edges, and the edges other issues' `## Related Issues` lines point at it
   // (issue #305).
   if (action === "deleted") {
     const vid = await vectorId(repo, number);
-    try {
-      await env.VECTORIZE.deleteByIds([vid]);
-    } catch (err) {
-      console.error(
-        `Failed to delete vector ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await deleteFtsRow(env.DB_FTS, vid);
-    } catch (err) {
-      console.error(
-        `Failed to delete FTS5 row ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await deleteEdgesForVector(env.DB_FTS, vid);
-    } catch (err) {
-      console.error(
-        `Failed to delete graph edges for ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+    const failure = await deleteItem(env, storeStub, {
+      event: eventType,
+      action,
+      label: `${repo}#${number}`,
+      vectorId: vid,
+      storePath: `issue?repo=${encodeURIComponent(repo)}&number=${number}`,
+      extraSurfaces: [["graph edges", () => deleteEdgesForVector(env.DB_FTS, vid)]],
+    });
+    if (failure) return failure;
     return jsonResponse(202, {
       received: true,
       event: eventType,
@@ -311,7 +360,7 @@ async function handleIssueOrPREvent(
 /**
  * Handle `release.*` webhook events.
  *
- * For deleted events: removes the vector from Vectorize.
+ * For deleted events: removes the release through `deleteItem`.
  * For all other actions: upserts via the shared pipeline.
  */
 async function handleReleaseEvent(
@@ -324,25 +373,18 @@ async function handleReleaseEvent(
   const raw = payload.release as Record<string, unknown>;
   const tagName = raw.tag_name as string;
 
-  // Handle deletion: remove from Vectorize and D1 FTS5.
+  // Dropping the record is what lets a release re-created under the same tag and
+  // body be embedded again: change detection would match a record left behind.
   if (action === "deleted") {
-    const rvid = await releaseVectorId(repo, tagName);
-    try {
-      await env.VECTORIZE.deleteByIds([rvid]);
-    } catch (err) {
-      console.error(
-        `Failed to delete release vector ${rvid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await deleteFtsRow(env.DB_FTS, rvid);
-    } catch (err) {
-      console.error(
-        `Failed to delete FTS5 row ${rvid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+    const vid = await releaseVectorId(repo, tagName);
+    const failure = await deleteItem(env, storeStub, {
+      event: "release",
+      action,
+      label: `release ${repo}@${tagName}`,
+      vectorId: vid,
+      storePath: `release?repo=${encodeURIComponent(repo)}&tag_name=${encodeURIComponent(tagName)}`,
+    });
+    if (failure) return failure;
     return jsonResponse(202, {
       received: true,
       event: "release",
@@ -609,7 +651,7 @@ export async function handlePushEvent(
 /**
  * Handle `issue_comment.*` webhook events (fires for both issues and PRs).
  *
- * For deleted: remove from IssueStore + Vectorize + FTS5.
+ * For deleted: remove through `deleteItem`.
  * For created / edited: ingest via the shared comment pipeline.
  */
 async function handleIssueCommentEvent(
@@ -625,37 +667,16 @@ async function handleIssueCommentEvent(
   const commentId = raw.id as number;
   const parentNumber = parent.number as number;
 
-  // Deletion: drop from Vectorize + FTS5 + store
   if (action === "deleted") {
     const vid = await issueCommentVectorId(repo, commentId);
-    let indexDeletionFailed = false;
-    try {
-      await env.VECTORIZE.deleteByIds([vid]);
-    } catch (err) {
-      indexDeletionFailed = true;
-      console.error(`Failed to delete comment vector ${vid} (${repo}#${commentId}):`, err instanceof Error ? err.message : 'binding_error');
-    }
-    try {
-      await deleteFtsRow(env.DB_FTS, vid);
-    } catch (err) {
-      indexDeletionFailed = true;
-      console.error(`Failed to delete comment FTS5 row ${vid} (${repo}#${commentId}):`, err instanceof Error ? err.message : 'binding_error');
-    }
-    // Keep canonical identity until both index surfaces are removed. A failed
-    // delivery can be explicitly redelivered; this does not schedule a retry.
-    if (indexDeletionFailed) return jsonResponse(503, { received:true, event:'issue_comment', action, result:'partial_delete', canonical_retained:true });
-    try {
-      const response = await storeStub.fetch(
-        new Request(
-          `http://store/comment?repo=${encodeURIComponent(repo)}&comment_id=${commentId}`,
-          { method: "DELETE" },
-        ),
-      );
-      if (!response.ok) throw new Error(`Store deletion failed (status ${response.status})`);
-    } catch (err) {
-      console.error(`Failed to delete comment record ${repo}#${commentId}:`, err instanceof Error ? err.message : 'binding_error');
-      return jsonResponse(503, { received:true, event:'issue_comment', action, result:'partial_delete' });
-    }
+    const failure = await deleteItem(env, storeStub, {
+      event: "issue_comment",
+      action,
+      label: `comment ${repo}#${commentId}`,
+      vectorId: vid,
+      storePath: `comment?repo=${encodeURIComponent(repo)}&comment_id=${commentId}`,
+    });
+    if (failure) return failure;
     return jsonResponse(202, {
       received: true,
       event: "issue_comment",
@@ -696,7 +717,7 @@ async function handleIssueCommentEvent(
 /**
  * Handle `pull_request_review.*` webhook events.
  *
- * For dismissed: remove the review from Vectorize + FTS5 + store (the
+ * For dismissed: remove the review through `deleteItem` (the
  * dismissed body is no longer useful judgment history).
  * For submitted / edited: ingest via the shared review pipeline.
  */
@@ -715,35 +736,14 @@ async function handlePRReviewEvent(
 
   if (action === "dismissed") {
     const vid = await prReviewVectorId(repo, reviewId);
-    try {
-      await env.VECTORIZE.deleteByIds([vid]);
-    } catch (err) {
-      console.error(
-        `Failed to delete review vector ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await deleteFtsRow(env.DB_FTS, vid);
-    } catch (err) {
-      console.error(
-        `Failed to delete FTS5 row ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await storeStub.fetch(
-        new Request(
-          `http://store/review?repo=${encodeURIComponent(repo)}&review_id=${reviewId}`,
-          { method: "DELETE" },
-        ),
-      );
-    } catch (err) {
-      console.error(
-        `Failed to delete review record ${repo}#${reviewId}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+    const failure = await deleteItem(env, storeStub, {
+      event: "pull_request_review",
+      action,
+      label: `review ${repo}#${reviewId}`,
+      vectorId: vid,
+      storePath: `review?repo=${encodeURIComponent(repo)}&review_id=${reviewId}`,
+    });
+    if (failure) return failure;
     return jsonResponse(202, {
       received: true,
       event: "pull_request_review",
@@ -784,7 +784,7 @@ async function handlePRReviewEvent(
 /**
  * Handle `pull_request_review_comment.*` webhook events (inline diff comments).
  *
- * For deleted: remove from Vectorize + FTS5 + store.
+ * For deleted: remove through `deleteItem`.
  * For created / edited: ingest via the shared review-comment pipeline.
  */
 async function handlePRReviewCommentEvent(
@@ -802,35 +802,14 @@ async function handlePRReviewCommentEvent(
 
   if (action === "deleted") {
     const vid = await prReviewCommentVectorId(repo, commentId);
-    try {
-      await env.VECTORIZE.deleteByIds([vid]);
-    } catch (err) {
-      console.error(
-        `Failed to delete review comment vector ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await deleteFtsRow(env.DB_FTS, vid);
-    } catch (err) {
-      console.error(
-        `Failed to delete FTS5 row ${vid}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    try {
-      await storeStub.fetch(
-        new Request(
-          `http://store/review-comment?repo=${encodeURIComponent(repo)}&comment_id=${commentId}`,
-          { method: "DELETE" },
-        ),
-      );
-    } catch (err) {
-      console.error(
-        `Failed to delete review comment record ${repo}#${commentId}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+    const failure = await deleteItem(env, storeStub, {
+      event: "pull_request_review_comment",
+      action,
+      label: `review comment ${repo}#${commentId}`,
+      vectorId: vid,
+      storePath: `review-comment?repo=${encodeURIComponent(repo)}&comment_id=${commentId}`,
+    });
+    if (failure) return failure;
     return jsonResponse(202, {
       received: true,
       event: "pull_request_review_comment",

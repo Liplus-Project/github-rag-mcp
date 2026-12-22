@@ -509,6 +509,10 @@ export class IssueStore implements DurableObject {
     return rowToIssueRecord(rows[0]);
   }
 
+  deleteIssue(repo: string, number: number): void {
+    this.sql.exec(`DELETE FROM issues WHERE repo = ? AND number = ?`, repo, number);
+  }
+
   listIssuesByRepo(
     repo: string,
     opts?: { state?: "open" | "closed"; limit?: number; offset?: number },
@@ -618,6 +622,10 @@ export class IssueStore implements DurableObject {
     const rows = [...cursor];
     if (rows.length === 0) return null;
     return rowToReleaseRecord(rows[0]);
+  }
+
+  deleteRelease(repo: string, tagName: string): void {
+    this.sql.exec(`DELETE FROM releases WHERE repo = ? AND tag_name = ?`, repo, tagName);
   }
 
   listReleasesByRepo(
@@ -1203,6 +1211,17 @@ export class IssueStore implements DurableObject {
         return Response.json(issue);
       }
 
+      // DELETE /issue?repo=...&number=... — delete an issue / PR record
+      if (request.method === "DELETE" && path === "/issue") {
+        const repo = url.searchParams.get("repo");
+        const num = url.searchParams.get("number");
+        if (!repo || !num) {
+          return new Response("missing repo or number", { status: 400 });
+        }
+        this.deleteIssue(repo, parseInt(num, 10));
+        return new Response("ok", { status: 200 });
+      }
+
       // GET /issues?repo=...&state=...&limit=...&offset=... — list issues by repo
       if (request.method === "GET" && path === "/issues") {
         const repo = url.searchParams.get("repo");
@@ -1240,6 +1259,17 @@ export class IssueStore implements DurableObject {
         const release = this.getRelease(repo, tagName);
         if (!release) return new Response("not found", { status: 404 });
         return Response.json(release);
+      }
+
+      // DELETE /release?repo=...&tag_name=... — delete a release record
+      if (request.method === "DELETE" && path === "/release") {
+        const repo = url.searchParams.get("repo");
+        const tagName = url.searchParams.get("tag_name");
+        if (!repo || !tagName) {
+          return new Response("missing repo or tag_name", { status: 400 });
+        }
+        this.deleteRelease(repo, tagName);
+        return new Response("ok", { status: 200 });
       }
 
       // GET /releases?repo=...&limit=... — list releases by repo

@@ -1369,6 +1369,23 @@ describe("poller: pollComments parent cursor (#324)", () => {
     await pollComments(REPO, env, stub, new RunBudget());
     expect(fetchedParents[0]).toBe(1);
   });
+
+  it("reads the parent a deletion postponed on the next lap", async () => {
+    const parents = parentSeries(15);
+    const { stub, etags } = makeCommentStore(parents);
+    const { fetchedParents } = stubCommentFetches();
+
+    await pollComments(REPO, env, stub, new RunBudget());
+    // #3 is behind the cursor: the list closes up and #11 slides under it.
+    parents.splice(2, 1);
+    await pollComments(REPO, env, stub, new RunBudget());
+    expect(etags.get(`comments:${REPO}`)).toBe("0");
+    expect(fetchedParents).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15]);
+
+    fetchedParents.length = 0;
+    await pollComments(REPO, env, stub, new RunBudget());
+    expect(fetchedParents).toEqual([1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
 });
 
 describe("poller: pollReleases unchanged releases and the upsert cap (#324)", () => {
