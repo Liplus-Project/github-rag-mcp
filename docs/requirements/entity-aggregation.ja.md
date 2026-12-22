@@ -13,7 +13,7 @@
   - `wiki_doc` と `release` は行ごとに別の実体とする。実体を決める値が欠けている行も、その行だけで 1 つの実体とする。
 - **R-2 代表の選び方** — 融合・再順位付け・時刻順の並べ替えの後で、最も上位の行を代表にする。最新の版を代表に固定しない。
 - **R-3 件数の数え方** — `top_k` は実体の数で数える。集約は並べ替えの後、件数で切る前に行い、索引には手を加えない。
-- **R-4 返す形** — 他の行を吸収した代表には `same_entity: { count, others }` を付ける。`count` は代表を含む行数（2 以上）、`others` は畳んだ行の参照（種類・URL・更新時刻・score・`vector_id`、diff なら commit SHA など）。何も吸収していない結果には付けない。代表の既存のフィールドは変えない。
+- **R-4 返す形** — 他の行を吸収した代表には `same_entity: { count, others }` を付ける。`count` は代表を含む行数（2 以上）、`others` は畳んだ行の参照（種類・URL・更新時刻・score・`vector_id`、diff なら commit SHA など。時系列スキャンの行は score と `vector_id` を持たないので、`others` にも付かない）。何も吸収していない結果には付けない。代表の既存のフィールドは変えない。
 - **R-5 新旧の印** — 1 つの実体の中で `diff` と `doc` の行に異なる更新時刻が 2 つ以上あるとき、その行（代表と `others` の両方）に `recency` を付ける。最も新しい行が `latest`、それ以外が `superseded`。issue・PR・コメント・review には付けない。時刻を読めない行には付けない。`recency` は順位や score を変えない。
 
 ## 適用範囲
@@ -36,8 +36,8 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-1** — `src/aggregate.test.ts` の entityKey 群（「gives a doc row and every diff row of that file one key」、「keeps two files touched by ONE commit as two entities (referent, not event)」、「keeps the same path in two different repos apart (cross-repo copies are out of scope)」、「gives an issue and its top-level comments one key」、「gives a PR, its reviews and its inline review comments one key」、「keeps an issue and the PR that closes it as two entities」、「keeps wiki pages out of the file namespace」、「falls back to the row identity when the keying field is missing」）。
 - **R-2** — `src/aggregate.test.ts` 「keeps the highest-ranked row as representative and the rest as others」、「does not pin the newest version — an older diff ranked top stays the answer」。
 - **R-3** — `src/aggregate.test.ts` 「preserves rank order of the representatives」、「returns an empty array for an empty pool」、「`subagent への委譲はいつ必須になるのか`: doc + diff of one file collapse」、「`wiki sync sidebar integrity check`: one file across two commits collapses」。
-- **R-4** — `src/hybrid-search.workers.test.ts` 「lists an issue's comments under same_entity and leaves the other fields as they were」、「gives each folded diff its commit SHA」（search mode の応答）。
-- **R-5** — `src/aggregate.test.ts` の markRecency 群（「marks nothing for an issue and its comments (issue #269)」、「compares only diff/doc rows in a mixed group (issue #269)」、「marks older rows superseded and newest latest」、「marks nothing for a single row or equal timestamps」、「leaves unparsable timestamps unmarked」）。
+- **R-4** — `src/hybrid-search.workers.test.ts` 「lists an issue's comments under same_entity and leaves the other fields as they were」、「gives each folded diff its commit SHA」（search mode の応答）、「returns folded rows and next_until in the response, and records the folded rows as sources (#374)」（スキャンの応答）。`src/scan.workers.test.ts` 「folds an issue and its comments, keeping the newest row's own fields」。
+- **R-5** — `src/aggregate.test.ts` の markRecency 群（「marks nothing for an issue and its comments (issue #269)」、「compares only diff/doc rows in a mixed group (issue #269)」、「marks older rows superseded and newest latest」、「marks nothing for a single row or equal timestamps」、「leaves unparsable timestamps unmarked」）。`src/scan.workers.test.ts` 「marks recency across a file's doc row and its diffs」。
 
 ## 実現
 

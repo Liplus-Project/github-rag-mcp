@@ -24,7 +24,10 @@ export const TOOLS = [
       "(1) hybrid semantic search — dense BGE-M3 + sparse BM25 over D1 FTS5 fused via RRF, then re-scored " +
       "by @cf/baai/bge-reranker-base (toggle with rerank: false); " +
       "(2) time-ordered activity scan — omit or empty query with sort=\"updated_desc\" / \"created_desc\", " +
-      "optionally narrow via since / until; " +
+      "optionally narrow via since / until; with updated_desc, a response with truncated: true carries next_until: " +
+      "repeat the call with the since it reports and until set to next_until, until next_until is null, to read the rest of the window " +
+      "(a page may be empty and still carry next_until, an entity may appear again on a later page, " +
+      "and created_desc cannot be walked: next_until is null); " +
       "(3) doc content fetch — include_content: true inlines raw content on top doc and wiki_doc results; " +
       "(4) stored-content fetch — vector_ids reads back the body text the index holds for the named rows, " +
       "for every type and with no GitHub API call, truncated at the 8000-character ingest ceiling. " +

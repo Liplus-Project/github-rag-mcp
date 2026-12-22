@@ -152,3 +152,42 @@ export function markRecency(rows: Array<{ id: string; type: string; updatedAt: s
   for (const r of times) out.set(r.id, r.t === max ? "latest" : "superseded");
   return out;
 }
+
+/** What an entity's fold and recency marking read from one row. */
+export interface EntityReference {
+  type: string;
+  updated_at: string;
+}
+
+/** The additive fields a representative carries for its entity. */
+export interface EntityFields<R extends EntityReference> {
+  /** Present only when other rows were folded; `count` includes the representative, so it is always >= 2. */
+  same_entity?: { count: number; others: Array<R & { recency?: Recency }> };
+  /** See `markRecency`. */
+  recency?: Recency;
+}
+
+/**
+ * Build the fields a representative gains from its entity. `others` are the
+ * references of the folded rows, already in the shape the response carries.
+ * Shared by search mode and scan mode, whose references differ only in the
+ * retrieval fields (`vector_id`, `score`) a scan row does not have.
+ */
+export function entityFields<R extends EntityReference>(
+  representative: EntityReference,
+  others: readonly R[],
+): EntityFields<R> {
+  const recency = markRecency(
+    [representative, ...others].map((r, i) => ({ id: String(i), type: r.type, updatedAt: r.updated_at })),
+  );
+  const marker = (index: number): { recency?: Recency } => {
+    const value = recency.get(String(index));
+    return value ? { recency: value } : {};
+  };
+  return {
+    ...(others.length > 0
+      ? { same_entity: { count: others.length + 1, others: others.map((o, i) => ({ ...o, ...marker(i + 1) })) } }
+      : {}),
+    ...marker(0),
+  };
+}

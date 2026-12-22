@@ -25,6 +25,7 @@ import type {
   PRReviewRecord,
   PRReviewCommentRecord,
 } from "./types.js";
+import { entityFields, entityKey, groupByEntity, type EntityFields } from "./aggregate.js";
 
 /** Result types scan mode can emit; `all` is the union filter value. */
 export type ScanType =
@@ -72,6 +73,29 @@ export type ScanRow = {
   line?: number;
 };
 
+/**
+ * Reference to a row folded into another one. The identity fields of its type
+ * are what source recording reads; a scan row has no `vector_id` and no score.
+ */
+export type ScanReference = Pick<
+  ScanRow,
+  | "type"
+  | "repo"
+  | "number"
+  | "url"
+  | "updated_at"
+  | "doc_path"
+  | "wiki_path"
+  | "file_path"
+  | "tag_name"
+  | "comment_id"
+  | "review_id"
+  | "commit_sha"
+>;
+
+/** One returned entity: its representative row plus what the fold adds. */
+export type ScanResult = ScanRow & EntityFields<ScanReference>;
+
 /** The subset of a DurableObjectStub scan mode needs. */
 export interface ScanStore {
   fetch(request: Request): Promise<Response>;
@@ -85,7 +109,7 @@ export interface ScanParams {
   milestone?: string;
   assignee?: string;
   type?: ScanType | "all";
-  /** Page size the caller asked for (`top_k`). */
+  /** Page size the caller asked for (`top_k`), counted in entities. */
   topK: number;
   sort: "relevance" | "updated_desc" | "created_desc";
   since?: string;
@@ -95,19 +119,42 @@ export interface ScanParams {
 export interface ScanOutcome {
   filtersUnmatched: string[];
   incomplete?: boolean;
-  rows: ScanRow[];
+  rows: ScanResult[];
   /** Window floor actually applied (the caller's `since`, or the default). */
   since: string;
   /**
    * True when the window holds rows beyond the ones returned — either a store
-   * endpoint filled its row cap, or the merged set was longer than `topK`.
+   * endpoint filled its row cap, or the merged set held more than `topK`
+   * entities.
    *
    * This is what separates "the window is empty" from "the window is bigger
-   * than one response": a caller seeing `truncated: true` knows to narrow the
-   * window (walk backwards by moving `until` to the oldest row returned)
-   * instead of concluding the rows do not exist.
+   * than one response": a caller seeing `truncated: true` knows to walk
+   * backwards (`nextUntil`) instead of concluding the rows do not exist.
    */
   truncated: boolean;
+  /**
+   * `until` for the page after this one, or null when there is none. Never the
+   * time of a folded row: that can be older than entities this page left out.
+   * Always null for "created_desc", whose order is not the window's.
+   */
+  nextUntil: string | null;
+}
+
+function toReference(row: ScanRow): ScanReference {
+  return {
+    type: row.type,
+    repo: row.repo,
+    number: row.number,
+    url: row.url,
+    updated_at: row.updated_at,
+    ...(row.doc_path !== undefined ? { doc_path: row.doc_path } : {}),
+    ...(row.wiki_path !== undefined ? { wiki_path: row.wiki_path } : {}),
+    ...(row.file_path !== undefined ? { file_path: row.file_path } : {}),
+    ...(row.tag_name !== undefined ? { tag_name: row.tag_name } : {}),
+    ...(row.comment_id !== undefined ? { comment_id: row.comment_id } : {}),
+    ...(row.review_id !== undefined ? { review_id: row.review_id } : {}),
+    ...(row.type === "diff" ? { commit_sha: row.commit_sha } : {}),
+  };
 }
 
 /** Window width used when `since` is omitted. */
@@ -157,11 +204,14 @@ export async function runScan(
   const rows: ScanRow[] = [];
   let candidateCount = 0;
   let truncated = false;
+  // Newest of the oldest times read by the surfaces that stopped at the cap.
+  // Below it, at least one surface holds rows that were not read.
+  let floor = null as string | null;
 
   let incomplete = false;
   const collect = async <T>(
     path: string,
-    map: (record: T) => ScanRow | null,
+    map: (record: T) => ScanRow,
     pathPrefix?: string,
   ): Promise<void> => {
     try {
@@ -171,12 +221,15 @@ export async function runScan(
       if (!res.ok) throw new Error("Scan source unavailable");
       const records = (await res.json()) as T[];
       candidateCount += records.length;
-      // A full page means the cap, not the window, ended the read.
-      if (records.length >= storeLimit) truncated = true;
-      for (const record of records) {
-        const row = map(record);
-        if (row) rows.push(row);
+      const mapped = records.map(map);
+      // A full page means the cap, not the window, ended the read. The floor is
+      // taken before any filter, since it states how far the read got.
+      if (records.length >= storeLimit) {
+        truncated = true;
+        const oldest = mapped[mapped.length - 1].updated_at;
+        if (floor === null || oldest > floor) floor = oldest;
       }
+      rows.push(...mapped.filter((row) => wantType(row.type)));
     } catch {
       incomplete = true;
       // Non-critical; continue with the other sources.
@@ -188,23 +241,19 @@ export async function runScan(
 
   // Issues / PRs (one endpoint, two types)
   if (wantType("issue") || wantType("pull_request")) {
-    await collect<IssueRecord>("recent", (r) =>
-      wantType(r.type)
-        ? {
-            type: r.type,
-            repo: r.repo,
-            number: r.number,
-            title: r.title,
-            state: r.state,
-            labels: r.labels,
-            milestone: r.milestone,
-            assignees: r.assignees,
-            url: `https://github.com/${r.repo}/issues/${r.number}`,
-            updated_at: r.updatedAt,
-            created_at: r.createdAt,
-          }
-        : null,
-    );
+    await collect<IssueRecord>("recent", (r) => ({
+      type: r.type,
+      repo: r.repo,
+      number: r.number,
+      title: r.title,
+      state: r.state,
+      labels: r.labels,
+      milestone: r.milestone,
+      assignees: r.assignees,
+      url: `https://github.com/${r.repo}/issues/${r.number}`,
+      updated_at: r.updatedAt,
+      created_at: r.createdAt,
+    }));
   }
 
   if (wantType("release")) {
@@ -384,7 +433,36 @@ export async function runScan(
     sort === "created_desc" ? "created_at" : "updated_at";
   filtered.sort((a, b) => (b[sortKey] ?? "").localeCompare(a[sortKey] ?? ""));
 
-  if (filtered.length > topK) truncated = true;
+  // Folding lets a page reach past the floor, where a capped surface has unread
+  // rows; paging back from there would skip them. Leave those rows to a later
+  // page. The window is on updated_at, so this has no meaning for created_desc.
+  const pageable = sortKey === "updated_at";
+  const readTo = pageable ? floor : null;
+  if (readTo !== null) filtered = filtered.filter((r) => r.updated_at >= readTo);
 
-  return { rows: filtered.slice(0, topK), since, truncated, incomplete, filtersUnmatched };
+  // The serial keeps rows without an entity of their own (no `vector_id` here) apart.
+  let serial = 0;
+  const groups = groupByEntity(filtered, (r) =>
+    entityKey({
+      vectorId: String(serial++),
+      repo: r.repo,
+      type: r.type,
+      number: r.number,
+      docPath: r.doc_path,
+      filePath: r.file_path,
+    }),
+  );
+  const page = groups.slice(0, topK);
+  const cut = groups.length > page.length;
+  if (cut) truncated = true;
+  const nextUntil = cut && pageable ? page[page.length - 1].representative.updated_at : readTo;
+
+  return {
+    rows: page.map((g) => ({ ...g.representative, ...entityFields(g.representative, g.others.map(toReference)) })),
+    since,
+    truncated,
+    nextUntil,
+    incomplete,
+    filtersUnmatched,
+  };
 }
