@@ -56,5 +56,6 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 ## 実現
 
 - [src/scan.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/scan.ts) — スキャンの集約、並びと `cursor`、既定の窓、repository の確認
+- [src/window-bound.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/window-bound.ts) — 時刻の窓の端の書き直し
 - [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — 各面の時間の窓と並び
 - [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — モードの切り替えと応答

@@ -56,5 +56,6 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 ## Implementation
 
 - [src/scan.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/scan.ts) — scan gathering, ordering and `cursor`, default window, repository check
+- [src/window-bound.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/window-bound.ts) — rewriting the bounds of the time window
 - [src/store.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/store.ts) — per-surface time windows and ordering
 - [src/mcp.ts](https://github.com/Liplus-Project/github-rag-mcp/blob/main/src/mcp.ts) — mode switching and response

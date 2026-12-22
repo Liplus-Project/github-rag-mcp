@@ -300,6 +300,58 @@ describe("filters after fusion (R-4)", () => {
   });
 });
 
+describe("time window (R-4, #387)", () => {
+  // Each second has a row at its start and one with a fraction, whose "." sorts before "Z".
+  const times = ["06:46:49.999", "06:46:50", "06:46:50.364", "06:46:51", "06:46:51.364"];
+  const inWindow = ["06:46:50", "06:46:50.364"];
+  const at = (time: string) => `2026-12-22T${time}Z`;
+  const applied = { since: at("06:46:50.000"), until: at("06:46:51.000") };
+  const windows: Array<[string, { since: string; until: string }]> = [
+    ["whole seconds", { since: at("06:46:50"), until: at("06:46:51") }],
+    ["a UTC offset", { since: "2026-12-22T15:46:50+09:00", until: "2026-12-22T15:46:51+09:00" }],
+  ];
+
+  describe("on the fused candidates", () => {
+    const repo = "hybrid/window";
+    const args = { repo, query: "needle", top_k: 50, rerank: false };
+
+    beforeEach(async () => {
+      for (const [i, time] of times.entries()) {
+        addDense(repo, `window-dense-${time}`, { number: i + 1, updatedAt: at(time) });
+        await addSparse(repo, `window-sparse-${time}`, { number: i + 101, updatedAt: at(time) });
+      }
+    });
+
+    it.each(windows)("keeps the dense and the sparse rows inside bounds given as %s", async (_name, window) => {
+      const response = await search({ ...args, ...window });
+      expect(ids(response).sort()).toEqual(
+        inWindow.flatMap((time) => [`window-dense-${time}`, `window-sparse-${time}`]).sort(),
+      );
+      expect(response).toMatchObject(applied);
+    });
+
+    it("compares a value that is no date as it is", async () => {
+      expect(await search({ ...args, since: "not a date" })).toMatchObject({ count: 0, since: "not a date", until: null });
+      expect(await search({ ...args, until: "not a date" })).toMatchObject({ count: 10, since: null, until: "not a date" });
+    });
+  });
+
+  it.each(windows)("restricts the doc_context=matched candidates in SQL to bounds given as %s", async (_name, window) => {
+    const repo = "hybrid/window-matched";
+    for (const time of times) {
+      await addSparse(repo, `matched-${time}`, { type: "doc", state: "active", docPath: `docs/${time}.md`, updatedAt: at(time) });
+    }
+    const response = await search({
+      repo, query: "needle", type: "doc", doc_context: "matched", fusion: "sparse_only", top_k: 50, rerank: false, ...window,
+    });
+    expect(ids(response).sort()).toEqual(inWindow.map((time) => `matched-${time}`).sort());
+    // Counted before the filters after fusion, so a row only they drop still shows here.
+    expect(response.sparse_candidates).toBe(inWindow.length);
+    expect(response.doc_context_coverage.total).toBe(inWindow.length);
+    expect(response).toMatchObject(applied);
+  });
+});
+
 describe("fusion switch (R-6)", () => {
   const repo = "hybrid/fusion";
 

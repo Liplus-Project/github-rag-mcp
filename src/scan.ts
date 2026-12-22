@@ -33,6 +33,7 @@ import type {
 import { entityFields, entityKey, groupByEntity, type EntityFields } from "./aggregate.js";
 import { encodeRepoPath } from "./github-path.js";
 import type { RecentAfter, RowKey } from "./store.js";
+import { windowBound } from "./window-bound.js";
 
 /**
  * The surfaces a scan reads, in the order they are read and in which rows of
@@ -130,20 +131,6 @@ export function decodeScanCursor(text: string): ScanCursor | null {
 function readAfter(position: Position, surface: number): RecentAfter {
   if (surface === position.surface) return { time: position.time, tied: position.key };
   return { time: position.time, tied: surface > position.surface ? "all" : "none" };
-}
-
-/**
- * Write a window bound the way the store can compare it as text: UTC with
- * milliseconds. Stored times are `…:50Z` or `…:50.364Z`, and `.` sorts before
- * `Z`, so `…:50.000Z` stands before every row of its second while `…:50Z` stands
- * after them. A value that is no date, or lies outside four-digit years, is
- * passed on as it is.
- */
-function windowBound(value: string): string {
-  const time = Date.parse(value);
-  if (Number.isNaN(time)) return value;
-  const iso = new Date(time).toISOString();
-  return /^\d{4}-/.test(iso) ? iso : value;
 }
 
 /** Result types scan mode can emit; `all` is the union filter value. */
