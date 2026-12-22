@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vite
 import type { Env } from "./types.js";
 import { githubReadToken } from "./github-app-auth.js";
 import { handleScheduled } from "./poller.js";
+import wranglerToml from "../wrangler.toml?raw";
 import { INVOCATION_LIMITS, INVOCATION_RESERVE, RunBudget } from "./run-budget.js";
 import {
   diffVectorId,
@@ -419,6 +420,7 @@ function makePlatform(world: Record<string, RepoWorld>) {
   return {
     indexed,
     watermarks,
+    records,
     rejections,
     setTokenLifetime: (ms: number) => (tokenLifetime = ms),
     /** One invocation; returns what it used and the repos it reached. */
@@ -451,9 +453,9 @@ function seedDiffWatermarks(p: ReturnType<typeof makePlatform>): void {
 }
 
 /** Vector IDs the index must hold once a cron has caught up. */
-async function expectedIndex(cron: string): Promise<string[]> {
+async function expectedIndex(cron: string, world = WORLD): Promise<string[]> {
   const ids: Promise<string>[] = [];
-  for (const [repo, w] of Object.entries(WORLD)) {
+  for (const [repo, w] of Object.entries(world)) {
     if (cron === LIGHT) {
       for (let n = 1; n <= w.issues; n++) ids.push(vectorId(repo, n));
       for (let i = 0; i < w.releases; i++) ids.push(releaseVectorId(repo, `v${i}`));
@@ -474,6 +476,54 @@ async function expectedIndex(cron: string): Promise<string[]> {
   }
   return Promise.all(ids);
 }
+
+describe("cron dispatch by expression", () => {
+  /** Two repositories with something to index on every surface, small enough that
+   *  each cron finishes in one run. */
+  const world = { "acme/r0": { ...QUIET }, "acme/r1": { ...QUIET } };
+  const repos = Object.keys(world);
+
+  // Exact sets, both ways: a surface missing from its cron and a surface that ran
+  // on another's cron each change one of them.
+  it.each([
+    [LIGHT, "issues, releases and docs", ["issue", "release", "doc"], ["", "releases:", "docs:"]],
+    [COMMENTS, "comments", ["comment"], ["comments:"]],
+    [DIFFS, "commit diffs", ["diff"], ["diffs:", "diffs_backfill:"]],
+    [WIKI, "the Wiki", ["wiki-doc"], ["wiki:", "wiki-lap:"]],
+  ])("processes only its own surfaces on %s: %s", async (cron, _surfaces, kinds, states) => {
+    const p = makePlatform(world);
+    await p.run(cron, 0);
+
+    expect([...p.indexed].sort()).toEqual((await expectedIndex(cron, world)).sort());
+    const recorded = new Set([...p.records.keys()].map((k) => k.split("|").slice(0, 2).join("|")));
+    expect([...recorded].sort()).toEqual(
+      repos.flatMap((repo) => kinds.map((kind) => `${kind}|${repo}`)).sort(),
+    );
+    expect([...p.watermarks.keys()].sort()).toEqual(
+      repos.flatMap((repo) => states.map((state) => `${state}${repo}`)).sort(),
+    );
+  });
+
+  it.each(["5 * * * *", "0 0 * * *", "*/15 * * * *", ""])(
+    "reads and writes nothing on the unknown expression '%s', and logs it",
+    async (cron) => {
+      const p = makePlatform(world);
+      const { used, reached, tokenRequests } = await p.run(cron, 0);
+
+      expect(reached).toEqual([]);
+      // The GitHub App token request is the only request let through here.
+      expect(used).toEqual({ external: tokenRequests, internal: 0, d1: 0 });
+      expect(vi.mocked(console.warn).mock.calls.map(String)).toEqual([
+        expect.stringContaining(`"${cron}"`),
+      ]);
+    },
+  );
+
+  it("is scheduled on exactly the four expressions it handles", () => {
+    const crons = /^crons = (\[.*\])/m.exec(wranglerToml)![1];
+    expect(JSON.parse(crons)).toEqual([LIGHT, COMMENTS, DIFFS, WIKI]);
+  });
+});
 
 describe("cron runs under the platform limits", () => {
   it.each([
