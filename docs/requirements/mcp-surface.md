@@ -24,7 +24,7 @@ Let an AI agent call the Worker's MCP tools through the local bridge and pull ba
 - **R-1** — A request without `_meta`, and a 2025-era `initialize`, receive an error naming `2026-07-28`, and no tool runs.
 - **R-2** — No request in the bridge–Worker exchange carries `mcp-session-id`, and tools can be called without establishing a session.
 - **R-3** — `tools/list` returns exactly the four tools.
-- **R-4** — The shipped JSON's input/output schemas and descriptions equal the Worker contract, and equal the schemas and annotations the Worker actually serves. Any mismatch fails CI.
+- **R-4** — The shipped JSON's input/output schemas and descriptions equal the Worker contract, and equal the schemas and annotations the Worker actually serves. Any mismatch fails CI. A bridge started with no saved token returns the shipped contract from `tools/list` without connecting anywhere or opening a browser.
   - On failure: changing the contract without regenerating the JSON fails the CI schema-drift check.
 - **R-5** — Every request the bridge sends is a POST, the first is `server/discover`, none is `initialize`, and each carries `2026-07-28` in `_meta`.
 - **R-6** — The instructions the Worker serves begin with the moments to search and contain none of the recording-protocol terms (`idempotency_key`, `record_outcome`, `memory_unavailable`); the `search` description begins with the recording protocol on both the Worker and the bridge; the shipped JSON carries both texts equal to the Worker contract.
@@ -36,7 +36,7 @@ CI runs the root `npm test` (vitest for everything except `*.workers.test.ts`, w
 - **R-1** — `src/mcp-stateless-contract.test.ts` "rejects the pre-flip bridge instead of serving it a compatibility lane".
 - **R-2** — `src/mcp-stateless-contract.test.ts` "serves the bridge's pinned client without a session handshake".
 - **R-3** — `src/mcp-stateless-contract.test.ts` "serves the bridge's pinned client without a session handshake" (the tool-name list).
-- **R-4** — `src/memory-contract.test.ts` "mirrors exact nested input/output schemas and descriptions", "serves all schemas, instructions and truthful annotations over the real protocol" (run in CI by `scripts/check-schema-drift.mjs`). Answering `tools/list` without network: none.
+- **R-4** — `src/memory-contract.test.ts` "mirrors exact nested input/output schemas and descriptions", "serves all schemas, instructions and truthful annotations over the real protocol" (run in CI by `scripts/check-schema-drift.mjs`). `mcp-server/test/tools-list-offline.test.js` "the shipped bridge answers tools/list without credentials or network".
 - **R-5** — `src/mcp-stateless-contract.test.ts` "serves the bridge's pinned client without a session handshake".
 - **R-6** — `src/memory-contract.test.ts` "leads the server instructions with when to search, leaving the recording protocol to the tool descriptions", "serves all schemas, instructions and truthful annotations over the real protocol", "mirrors exact nested input/output schemas and descriptions".
 
