@@ -126,7 +126,8 @@ export const searchInputSchema = z.object({
             "ISO 8601 timestamp (exclusive) — keep only results whose updated_at < until. " +
               "In scan mode the [since, until) window is applied inside the index, so any window " +
               "holding rows returns rows however far back it sits; the response carries " +
-              "truncated: true when the window holds more than one page.",
+              "truncated: true when the window holds more than one page, and next_until, " +
+              "the value to pass here for the page after it (null when there is none, or under created_desc).",
           ),
         include_content: z
           .boolean()

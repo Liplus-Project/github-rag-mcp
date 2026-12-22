@@ -55,13 +55,13 @@ import {
 } from "./fts.js";
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
 import { queryNeighbors, getDocsByVectorIds, graphSeeds, issueSlug, type GraphNeighbor } from "./graph.js";
-import { runScan, type ScanRow } from "./scan.js";
+import { runScan, type ScanResult } from "./scan.js";
 import {
   fetchStoredContent,
   FETCH_CONTENT_MAX_CHARS,
   FETCH_MAX_VECTOR_IDS,
 } from "./fetch.js";
-import { entityKey, groupByEntity, markRecency } from "./aggregate.js";
+import { entityFields, entityKey, groupByEntity } from "./aggregate.js";
 import { pathPrefixRange, validateDocPathPrefix } from "./path-prefix.js";
 import { queryMatchedFts, resolveMatchedContexts, unavailableCoverage, type MatchedSearch, type ContextOutcome } from './matched-context.js';
 
@@ -361,7 +361,10 @@ export function createRagMcpServer(env: Env): McpServer {
         "fused via Reciprocal Rank Fusion (RRF, k=60), then re-scored with a cross-encoder " +
         "(@cf/baai/bge-reranker-base; set rerank: false to skip).\n" +
         "  2. Time-ordered activity scan: pass an empty (or omitted) query with sort=\"updated_desc\" or \"created_desc\"; " +
-        "optionally narrow via since / until to list recent activity across every type.\n" +
+        "optionally narrow via since / until to list recent activity across every type. " +
+        "With updated_desc, a response with truncated: true carries next_until: repeat the call with the since it " +
+        "reports and until set to next_until, until next_until is null, to read the rest of the window. A page may hold fewer than top_k " +
+        "entities, or none, and still carry next_until, and an entity may appear again on a later page. created_desc cannot be walked: next_until is null.\n" +
         "  3. Doc content fetch: pass include_content: true to inline the raw file content of top doc and wiki_doc results " +
         "(docs via GitHub Contents API, wiki_docs via raw.githubusercontent.com/wiki; capped at the first few rows of each).\n" +
         "  4. Stored-content fetch: pass vector_ids (the vector_id values carried by earlier results) to read back the " +
@@ -505,7 +508,7 @@ export function createRagMcpServer(env: Env): McpServer {
         });
 
         // Optional doc content inlining (scan mode).
-        type ScanResultRow = ScanRow & { content?: string };
+        type ScanResultRow = ScanResult & { content?: string };
         const items: ScanResultRow[] = scan.rows;
         if (includeContent) {
           await inlineDocContent(items, repo);
@@ -523,6 +526,7 @@ export function createRagMcpServer(env: Env): McpServer {
                   since: scan.since,
                   until: until ?? null,
                   truncated: scan.truncated,
+                  next_until: scan.nextUntil,
                   filters_unmatched: scan.filtersUnmatched,
                   results: items,
                   memory_incomplete: scan.incomplete,
@@ -1026,32 +1030,21 @@ export function createRagMcpServer(env: Env): McpServer {
         // Rows folded into this representative. Kept as references (never
         // dropped) so the caller can still reach every version / comment.
         const folded = collapsedInto.get(f.vectorId) ?? [];
-        const recency = markRecency([
-          { id: f.vectorId, type: r.type, updatedAt: r.updatedAt },
-          ...folded.map((o) => {
+        const entity = entityFields(
+          { type: r.type, updated_at: r.updatedAt },
+          folded.map((o) => {
             const or = resolveRow(payload.get(o.vectorId));
-            return { id: o.vectorId, type: or.type, updatedAt: or.updatedAt };
+            return {
+              vector_id: o.vectorId,
+              repo: or.repo, number: or.number, doc_path: or.docPath, wiki_path: or.wikiPath, file_path: or.filePath, tag_name: or.tagName, comment_id: or.commentId, review_id: or.reviewId,
+              type: or.type,
+              url: buildResultUrl(or),
+              updated_at: or.updatedAt,
+              score: o.fusedScore,
+              ...(or.type === "diff" ? { commit_sha: or.commitSha } : {}),
+            };
           }),
-        ]);
-        const sameEntity =
-          folded.length > 0
-            ? {
-                count: folded.length + 1,
-                others: folded.map((o) => {
-                  const or = resolveRow(payload.get(o.vectorId));
-                  return {
-                    vector_id: o.vectorId,
-                    repo: or.repo, number: or.number, doc_path: or.docPath, wiki_path: or.wikiPath, file_path: or.filePath, tag_name: or.tagName, comment_id: or.commentId, review_id: or.reviewId,
-                    type: or.type,
-                    url: buildResultUrl(or),
-                    updated_at: or.updatedAt,
-                    score: o.fusedScore,
-                    ...(or.type === "diff" ? { commit_sha: or.commitSha } : {}),
-                    ...(recency.has(o.vectorId) ? { recency: recency.get(o.vectorId) } : {}),
-                  };
-                }),
-              }
-            : undefined;
+        );
 
         return {
           vector_id: f.vectorId,
@@ -1114,8 +1107,7 @@ export function createRagMcpServer(env: Env): McpServer {
                 commit_sha: r.commitSha,
               }
             : {}),
-          ...(sameEntity ? { same_entity: sameEntity } : {}),
-          ...(recency.has(f.vectorId) ? { recency: recency.get(f.vectorId) } : {}),
+          ...entity,
         };
       });
 
