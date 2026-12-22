@@ -135,6 +135,11 @@ function filesUnder(dir) {
     .map((entry) => join(entry.parentPath ?? entry.path, entry.name));
 }
 
+// How long a version just published to npm may take to show on the registry, and
+// how often it is looked for. v0.12.10 took over two minutes (#400).
+const REGISTRY_WAIT_MS = 10 * 60 * 1000;
+const REGISTRY_INTERVAL_MS = 6000;
+
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const integrity = (bytes) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 
@@ -155,7 +160,7 @@ export async function registryIntegrity(fetchImpl, version) {
  * non-zero exit; `npm(args)` runs the npm CLI the same way; `fetch` reads the npm
  * registry; `sleep(ms)` waits. Tests pass fakes for all four.
  */
-export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir, log = console.log, registryChecks = 10, ...raw }) {
+export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir, log = console.log, ...raw }) {
   const input = readInputs(raw);
   const { tag, version } = input;
   const record = readRecord(gh, repo, input);
@@ -238,9 +243,9 @@ export async function release({ gh, npm, fetch: fetchImpl, sleep, repo, workDir,
       log(`${PACKAGE}@${version} is already on npm with the verified tarball's integrity; not publishing it again`);
     } else {
       npm(["publish", tarball.path, "--access", "public", "--tag", "latest"]);
-      let seen = null;
-      for (let check = 0; check < registryChecks && !seen; check++) {
-        if (check) await sleep(6000);
+      let seen = await registryIntegrity(fetchImpl, version);
+      for (let waited = 0; !seen && waited < REGISTRY_WAIT_MS; waited += REGISTRY_INTERVAL_MS) {
+        await sleep(REGISTRY_INTERVAL_MS);
         seen = await registryIntegrity(fetchImpl, version);
       }
       if (!seen) fail(`${PACKAGE}@${version} did not appear on the npm registry after publishing`);

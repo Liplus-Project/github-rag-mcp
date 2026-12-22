@@ -98,19 +98,24 @@ function fakeGh(state = {}) {
   return { gh, calls };
 }
 
-/** A fake npm CLI and registry: `registry` is what the registry holds for the version before the run. */
-function fakeNpm({ registry = null, published = TGZ, failPublish = false } = {}) {
+/**
+ * A fake npm CLI and registry: `registry` is what the registry holds for the version before
+ * the run, `hiddenReads` how many reads after the publish still answer 404.
+ */
+function fakeNpm({ registry = null, published = TGZ, failPublish = false, hiddenReads = 0 } = {}) {
   const calls = [];
   let held = registry;
+  let hidden = 0;
   const npm = args => {
     calls.push(args);
     if (failPublish) throw new Error('npm publish failed');
     held = integrity(published);
+    hidden = hiddenReads;
     return '';
   };
   const fetch = async url => {
     calls.push(['GET', url]);
-    return held === null
+    return held === null || hidden-- > 0
       ? { status: 404, ok: false, json: async () => ({}) }
       : { status: 200, ok: true, json: async () => ({ dist: { integrity: held } }) };
   };
@@ -143,6 +148,7 @@ const inputs = (over = {}) => ({ tag: `v${VERSION}`, record: `https://github.com
 /** Runs the release with both fakes, in one call order (gh and npm interleaved). */
 async function run({ gh: ghState, npm: npmState, ...over } = {}) {
   const order = [];
+  const sleeps = [];
   const { gh, calls } = fakeGh(ghState);
   const fake = fakeNpm(npmState);
   return withDir(async workDir => {
@@ -150,8 +156,8 @@ async function run({ gh: ghState, npm: npmState, ...over } = {}) {
       gh: args => (order.push(args), gh(args)),
       npm: args => (order.push(args), fake.npm(args)),
       fetch: fake.fetch,
-      sleep: async () => {},
-      repo: REPO, workDir, log: () => {}, registryChecks: 2,
+      sleep: async ms => void sleeps.push(ms),
+      repo: REPO, workDir, log: () => {},
       ...inputs(over),
     };
     let error;
@@ -161,7 +167,7 @@ async function run({ gh: ghState, npm: npmState, ...over } = {}) {
     } catch (caught) {
       error = caught;
     }
-    return { published, error, calls, order, npmCalls: fake.calls, workDir };
+    return { published, error, calls, order, npmCalls: fake.calls, sleeps, workDir };
   });
 }
 
@@ -218,6 +224,21 @@ test('release-packaging R-5: a failed npm publish leaves no release and no draft
 
 test('release-packaging R-5: npm serving other bytes after the publish stops the release', async () => {
   await refuses({ npm: { published: Buffer.from('rebuilt') } }, /not the verified tarball/);
+});
+
+const total = sleeps => sleeps.reduce((sum, ms) => sum + ms, 0);
+
+test('release-packaging R-5: a version npm shows minutes after the publish is waited for, and no longer', async () => {
+  const { error, order, sleeps } = await run({ npm: { hiddenReads: 50 } });
+  assert.equal(error, undefined);
+  assert.equal(kinds(order).at(-1), 'publish');
+  assert.equal(sleeps.length, 50, 'one wait per read that did not find it, none after');
+  assert.ok(total(sleeps) > 3 * 60_000, 'longer than the delay seen on v0.12.10');
+});
+
+test('release-packaging R-5: a version npm never shows stops the release after ten minutes and deletes the draft', async () => {
+  const { sleeps } = await refuses({ npm: { hiddenReads: Infinity } }, /did not appear on the npm registry/);
+  assert.equal(total(sleeps), 10 * 60_000);
 });
 
 test('release-packaging R-5: a failed attachment deletes the draft and publishes nothing anywhere', async () => {
