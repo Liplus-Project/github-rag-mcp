@@ -6,7 +6,7 @@ Read "what changed in this period" in time order without a query, reaching old p
 
 ## Requirements
 
-- **R-1 Switching to the scan** — When there are no `vector_ids` and `query` is empty or omitted, Vectorize, FTS5 and rerank are bypassed and rows of each surface (issues / PRs, releases, docs, Wiki pages, diffs, comments, reviews) are gathered from the structured store, ordered by `sort` `updated_desc` (default) or `created_desc`.
+- **R-1 Switching to the scan** — When there are no `vector_ids` and `query` is empty or omitted, Vectorize, FTS5 and rerank are bypassed and rows of each surface (issues / PRs, releases, docs, Wiki pages, diffs, comments, reviews) are gathered from the structured store, ordered by `sort` `updated_desc` (default) or `created_desc`. A doc's URL encodes each path segment, so it points at that doc even when the path contains `#`, `?`, `%` or a space; `doc_path` is returned as the original path. A release's URL encodes its tag the same way, keeping any `/` in the tag as a separator.
 - **R-2 Time window** — The window is the half-open `[since, until)`, applied as a store-side condition by each surface on its own time column (update time, publish time, commit date). Within the window, rows are read newest first up to each surface's cap. If the window holds rows, they are returned however old the window is.
 - **R-3 Default window** — Omitting `since` uses 7 days before `until`; omitting `until` as well uses 7 days before now.
 - **R-4 Doc path prefix** — `path_prefix` with `type: "doc"` is pushed into the store query, and returned rows are also checked by prefix match. However many newer docs lie outside the prefix, rows inside it are returned.
@@ -29,7 +29,7 @@ Read "what changed in this period" in time order without a query, reaching old p
 
 ## Pass conditions
 
-- **R-1** — The scan calls neither dense, sparse nor rerank. With one row on every surface, the rows of all surfaces are returned, newest update first when `sort` is omitted or `updated_desc`, newest creation first under `created_desc`.
+- **R-1** — The scan calls neither dense, sparse nor rerank. With one row on every surface, the rows of all surfaces are returned, newest update first when `sort` is omitted or `updated_desc`, newest creation first under `created_desc`. The URL of a doc whose path contains `#`, `?`, `%` and a space is encoded while its `doc_path` is unchanged. The URL of a plain alphanumeric path is unchanged. The URL of a release whose tag contains `#`, `%` and `/` is encoded with the `/` kept.
 - **R-2** — Against an index of more than 1,200 rows, a wide old window and a narrow old window each return exactly their rows; the newest-side window still works. A row at `since` is included and a row at `until` is not. A window over the cap returns the newest rows up to the cap. Each surface windows on its own time column.
 - **R-3** — Passing only `until` gives the window from 7 days before `until` to `until`.
 - **R-4** — Docs inside the prefix are returned even when newer docs outside it would fill the cap.
@@ -41,7 +41,7 @@ Read "what changed in this period" in time order without a query, reaching old p
 
 CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
-- **R-1** — `src/literal-query.workers.test.ts` "gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode" (exercises the scan path). `src/hybrid-search.workers.test.ts` "scans by time without dense, sparse or rerank when the query is omitted", the same for "… is empty", and the three "collects every surface in time order, without vector_id, when sort is …" tests (omitted, `updated_desc`, `created_desc`).
+- **R-1** — `src/literal-query.workers.test.ts` "gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode" (exercises the scan path). `src/hybrid-search.workers.test.ts` "scans by time without dense, sparse or rerank when the query is omitted", the same for "… is empty", and the three "collects every surface in time order, without vector_id, when sort is …" tests (omitted, `updated_desc`, `created_desc`). URL encoding: `src/scan.workers.test.ts` "encodes #, ?, % and a space in a doc's link and leaves doc_path as stored". Release URLs: "encodes # and % in a release's link, keeping the tag's /" in the same file.
 - **R-2** — `src/scan.workers.test.ts` "reaches a wide old window (was: 0 results, index held 1,200+ rows)", "reaches a narrow old window and returns exactly its rows", "keeps the newest-side window working (the case that never broke)". `src/store.workers.test.ts` the recency window group ("reaches a window older than the newest `limit` rows", "treats the window as half-open: since inclusive, until exclusive", "caps inside the window, newest first, when the window overflows", "keeps the repo filter and the window independent", "passes `until` through the /recent-diffs endpoint", "omitting `until` still means up to now", "windows the other surfaces on their own timestamp column").
 - **R-3** — `src/scan.workers.test.ts` "anchors the default `since` to `until` when only `until` is given".
 - **R-4** — `src/scan.workers.test.ts` "pushes the prefix below the recency cap instead of starving matching docs".

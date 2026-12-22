@@ -445,6 +445,18 @@ describe("webhook ingestion R-7: push docs", () => {
     expect((await stored("doc", { path: "README.md" })).status).toBe(200);
   });
 
+  it("reads a pushed doc whose path has #, ?, % and a space from its encoded URL", async () => {
+    const path = "docs/a b/50%20#1?.md";
+    files = { "docs/a%20b/50%2520%231%3F.md": "aardvark" };
+
+    await push([commit("c1", { added: [path] })]);
+
+    const id = await docVectorId(repo, path);
+    expect(await search("aardvark")).toEqual([id]);
+    expect(vectors.get(id)!.metadata.doc_path).toBe(path);
+    expect((await stored("doc", { path })).status).toBe(200);
+  });
+
   it("keeps a doc a later commit of the same push adds back", async () => {
     files["README.md"] = "aardvark";
     await push([commit("c1", { added: ["README.md"] })]);

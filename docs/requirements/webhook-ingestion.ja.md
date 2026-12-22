@@ -12,7 +12,7 @@ GitHub で issue・PR・release・コメント・review・push が起きたと�
 - **R-4 コメントと review** — issue / PR のコメント、PR の review、行コメントを親の issue / PR 番号に紐づけて索引する。送信者のログインが `[bot]` で終わるもの、前後の空白を除いた本文が 10 文字未満のものは索引しない。
 - **R-5 削除の取り残し防止** — issue・PR・release・issue / PR のコメント・行コメントの削除と、review の取り下げ（`dismissed`）の配信では、dense 索引・sparse 索引と、issue / PR なら関係エッジを消す。1 つが失敗しても残りの削除を試みる。構造化ストアの記録は、これらがすべて消えたときだけ消す。いずれかの削除、または記録の削除が失敗したときは 503 と `result: "partial_delete"` を返す。もう無いものの削除は成功として扱うので、同じ配信を送り直せば削除が完了する。
 - **R-6 push の diff** — 既定ブランチへの push だけを扱う。push に含まれる commit ごとに、変更された file 1 つを 1 件の diff として索引する（commit message・file path・patch を入力にする）。削除済みのファイルや `.md` 以外のファイルも対象にする。
-- **R-7 push の文書** — 既定ブランチへの push で追加・変更された `.md` 文書を索引し直す。同じ push の中で追加と削除が重なったときは、後の commit の操作を採る。
+- **R-7 push の文書** — 既定ブランチへの push で追加・変更された `.md` 文書を索引し直す。同じ push の中で追加と削除が重なったときは、後の commit の操作を採る。パスに `#`・`?`・`%`・空白を含む文書も、パスの各部分を符号化した URL で読む。
 - **R-8 push での文書削除** — push で消えた `.md` 文書は、Vectorize・D1 FTS5・構造化ストアの 3 面をそれぞれ独立に消す。1 面の失敗で他の面の削除や、後続の文書の削除を止めない。構造化ストアの記録は他の 2 面が消えたときだけ消す。応答の `deleted` は 3 面すべてが消えた文書の数で、`removed - deleted` が部分失敗の数になる。
 - **R-9 関係エッジ** — issue / PR の本文を埋め込んだ配信では、その本文の `## Related Issues` から関係エッジを作り直す。メタデータだけの配信ではエッジに触れない。削除の配信では、その item から出るエッジとその item へ向くエッジの両方を消す（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md) R-2）。
 
@@ -29,7 +29,7 @@ GitHub で issue・PR・release・コメント・review・push が起きたと�
 - **R-4** — `[bot]` の送信者のコメントと 10 文字未満のコメントが検索に出ない。ログインに `bot` を含むだけの人間のコメントは索引される。
 - **R-5** — 6 種のイベントのそれぞれで、dense・sparse・関係エッジ（issue / PR）・記録のいずれかの削除が失敗すると 503 が返り、ほかの索引側の面は消えて、記録が残る。同じ配信を送り直すと削除が完了し、もう一度送っても成功する。
 - **R-6** — 既定ブランチ以外への push では何も索引されない。既定ブランチへの push の後、`type: "diff"` の検索でその commit の各 file が引ける。
-- **R-7** — push で変えた `.md` の新しい内容が検索で返る。
+- **R-7** — push で変えた `.md` の新しい内容が検索で返る。`#`・`?`・`%`・空白を含むパスの文書も、その文書の本文が読まれる。
 - **R-8** — Vectorize の削除が失敗しても FTS5 行と記録の削除が試みられ、FTS5 の削除が失敗したときは記録が残る。push に文書の削除が無ければ削除処理は走らない。
 - **R-9** — 本文を編集すると関係エッジが新しい本文どおりに置き換わり、メタデータだけの配信ではエッジが変わらない。削除の配信の後、その item を端点に持つエッジが残らない。
 
@@ -43,7 +43,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-4** — `src/pipeline/ingest-filter.test.ts` 「flags [bot]-suffixed logins」、「passes human logins (including ones containing 'bot')」、「rejects short / whitespace-only bodies」、「accepts bodies whose trimmed length is at or above the floor」。
 - **R-5** — `src/webhook-comment-deletion.workers.test.ts` 「$event: handles $failure and explicit redelivery」（`$event` は `issues` / `pull_request` / `release` / `issue_comment` / `pull_request_review` / `pull_request_review_comment`。`$failure` は `vector` / `fts` / `store-response` / `store-throw` / `none` と、`issues`・`pull_request` では `edges`）。
 - **R-6** — diff の埋め込みは [埋め込みと索引への書き込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/embedding-and-indexing.ja.md) R-5 のテストが見る。push の配信から索引までと既定ブランチの判定は `src/webhook-ingestion.workers.test.ts` 「indexes one diff per file of each commit pushed to the default branch」、「indexes nothing for a push to another ref」、「takes the default branch from the repository, not from a fixed name」。
-- **R-7** — `src/webhook-ingestion.workers.test.ts` 「indexes added docs and re-indexes modified ones with their new content」、「keeps a doc a later commit of the same push adds back」、「drops a doc a later commit of the same push removes after it was %s」（`%s` は `added` / `modified`）。
+- **R-7** — `src/webhook-ingestion.workers.test.ts` 「indexes added docs and re-indexes modified ones with their new content」、「keeps a doc a later commit of the same push adds back」、「drops a doc a later commit of the same push removes after it was %s」（`%s` は `added` / `modified`）。URL の符号化は `src/webhook-ingestion.workers.test.ts` 「reads a pushed doc whose path has #, ?, % and a space from its encoded URL」。
 - **R-8** — `src/webhook-push-docs.test.ts` 「tears down all three surfaces for a removed doc」、「keeps tearing down the later surfaces when Vectorize fails」、「keeps the store record when the FTS5 delete fails」、「keeps tearing down the other surfaces when the store DELETE fails」、「keeps reaping later docs after one of them fails」、「leaves the reap alone when the push removed no docs」。
 - **R-9** — `src/webhook-issue-edges.workers.test.ts` 「rebuilds edges on an embedded edit and leaves them on a metadata-only delivery」、「tears down both directions on a deleted delivery」。
 

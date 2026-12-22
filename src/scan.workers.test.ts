@@ -551,6 +551,45 @@ describe("scan mode: document path prefix", () => {
 });
 
 
+describe("scan mode: document and release links", () => {
+  it("encodes #, ?, % and a space in a doc's link and leaves doc_path as stored", async () => {
+    const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("scan-doc-link"));
+    await runInDurableObject(stub, (s: IssueStore) => {
+      s.upsertDoc({ repo: REPO, path: "docs/a b/50%20#1?.md", blobSha: "a", updatedAt: "2026-08-02T00:00:00Z" });
+      s.upsertDoc({ repo: REPO, path: "docs/plain.md", blobSha: "b", updatedAt: "2026-08-01T00:00:00Z" });
+    });
+
+    const out = await runScan(stub, {
+      repo: REPO, type: "doc", topK: 10, sort: "updated_desc",
+      since: "2026-08-01T00:00:00Z", until: "2026-08-03T00:00:00Z",
+    });
+
+    expect(out.rows.map((row) => [row.doc_path, row.url])).toEqual([
+      ["docs/a b/50%20#1?.md", `https://github.com/${REPO}/blob/main/docs/a%20b/50%2520%231%3F.md`],
+      ["docs/plain.md", `https://github.com/${REPO}/blob/main/docs/plain.md`],
+    ]);
+  });
+
+  it("encodes # and % in a release's link, keeping the tag's /", async () => {
+    const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("scan-release-link"));
+    await runInDurableObject(stub, (s: IssueStore) => {
+      const release = { repo: REPO, name: "n", body: "", prerelease: false, bodyHash: "h" };
+      s.upsertRelease({ ...release, tagName: "rel/50%#1", publishedAt: "2026-08-02T00:00:00Z", createdAt: "2026-08-02T00:00:00Z" });
+      s.upsertRelease({ ...release, tagName: "v1.0.0", publishedAt: "2026-08-01T00:00:00Z", createdAt: "2026-08-01T00:00:00Z" });
+    });
+
+    const out = await runScan(stub, {
+      repo: REPO, type: "release", topK: 10, sort: "updated_desc",
+      since: "2026-08-01T00:00:00Z", until: "2026-08-03T00:00:00Z",
+    });
+
+    expect(out.rows.map((row) => [row.tag_name, row.url])).toEqual([
+      ["rel/50%#1", `https://github.com/${REPO}/releases/tag/rel/50%25%231`],
+      ["v1.0.0", `https://github.com/${REPO}/releases/tag/v1.0.0`],
+    ]);
+  });
+});
+
 describe("scan mode: unmatched repo (#221)", () => {
   const params = {
     repo: REPO, type: "doc" as const, topK: 3, sort: "updated_desc" as const,

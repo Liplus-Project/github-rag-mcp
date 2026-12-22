@@ -12,7 +12,7 @@ Let the caller read the body of a row found by search with the same tool, withou
 - **R-4 Row identity** — Each row carries the `vector_id` it was asked for and its per-type identity (release tag, doc path, Wiki slug, diff commit SHA and file path, an inline review comment's diff position, a comment's parent number).
 - **R-5 Partial success** — Unknown or stale IDs are listed in `not_found` and the remaining rows are returned. A repeated ID returns one row, and blank IDs are ignored. No error even when none resolve.
 - **R-6 Handing out `vector_id`** — Search-mode results, and each `same_entity.others` entry, carry `vector_id`. Scan rows do not. A `vector_id` is a handle for reaching a row from a result, not a durable identifier.
-- **R-7 Inlining the latest body** — With `include_content: true`, the bodies of the top doc results are read from the GitHub contents API and those of Wiki results from `raw.githubusercontent.com/wiki`, and inlined, at most 5 of each type. Rows other than docs and Wiki pages are unaffected.
+- **R-7 Inlining the latest body** — With `include_content: true`, the bodies of the top doc results are read from the GitHub contents API and those of Wiki results from `raw.githubusercontent.com/wiki`, and inlined, at most 5 of each type. Rows other than docs and Wiki pages are unaffected. A doc whose path contains `#`, `?`, `%` or a space is read too, through a URL with each path segment encoded.
 
 ## Scope
 
@@ -27,7 +27,7 @@ Let the caller read the body of a row found by search with the same tool, withou
 - **R-4** — Releases get their tag, docs their path, Wiki pages their slug, diffs their commit locator, inline review comments their diff locator, comments their parent number. Issue rows get no type-specific fields.
 - **R-5** — Unknown IDs go to `not_found` while the other rows return. The call succeeds when every ID is unknown. A repeated ID yields one row and a blank ID does not appear in `not_found`. An empty ID list issues no query.
 - **R-6** — Passing the `vector_id` of each search-mode result and each `same_entity.others` entry returns that row's body. Scan rows have no `vector_id`.
-- **R-7** — With six docs and six wiki pages, only the top five of each carry a body read from GitHub; the sixth and the issue row carry none. Without `include_content`, GitHub is not read.
+- **R-7** — With six docs and six wiki pages, only the top five of each carry a body read from GitHub; the sixth and the issue row carry none. Without `include_content`, GitHub is not read. A doc whose path contains `#`, `?`, `%` and a space has its own body read.
 
 ## Verification
 
@@ -39,7 +39,7 @@ CI runs the root `npm test` and `npm test` in `mcp-server/` (`.github/workflows/
 - **R-4** — `src/fetch.test.ts` the per-type identity fields group. `src/fetch.workers.test.ts` "carries the per-type identity columns the schema holds".
 - **R-5** — `src/fetch.workers.test.ts` "returns the live rows and lists the unknown ids", "reports every id as missing when none resolve, rather than erroring", "de-duplicates repeated ids instead of returning the row twice", "drops blank ids rather than reporting them as missing rows", "returns an empty response for an empty id list without issuing a query".
 - **R-6** — `src/mcp-stateless-contract.test.ts` "publishes fetch mode as index-derived, truncated, and handle-keyed", `mcp-server/test/search-tool-schema.test.js` "vector_ids description states provenance, ceiling, and partial success" (contract and description). `src/hybrid-search.workers.test.ts` "gives every result and folded row the id that fetch mode takes", the three "collects every surface in time order, without vector_id, when sort is …" tests (scan rows).
-- **R-7** — `src/hybrid-search.workers.test.ts` "inlines the live body of the top five docs and the top five wiki pages only", "reads nothing from GitHub and inlines nothing when it is omitted" (GitHub's responses are stand-ins).
+- **R-7** — `src/hybrid-search.workers.test.ts` "inlines the live body of the top five docs and the top five wiki pages only", "reads nothing from GitHub and inlines nothing when it is omitted" (GitHub's responses are stand-ins). URL encoding: `src/hybrid-search.workers.test.ts` "reads a doc whose path has #, ?, % and a space from its encoded URL".
 
 ## Implementation
 

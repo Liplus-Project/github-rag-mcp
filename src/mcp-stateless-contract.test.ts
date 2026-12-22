@@ -331,6 +331,16 @@ describe("relationship axis item shape", () => {
     expect(item.updated_at).toBe("2026-08-01T00:00:00Z");
   });
 
+  it.each([
+    ["doc", "doc_path", "docs/a b/50%20#1?.md", "blob/HEAD/docs/a%20b/50%2520%231%3F.md"],
+    // A slug is one segment, so its `/` is encoded as in the other wiki links.
+    ["wiki_doc", "wiki_path", "a/b 50%20#1?", "wiki/a%2Fb%2050%2520%231%3F"],
+  ] as const)("encodes #, ?, % and a space in a %s row's link and leaves its path as stored", (type, field, path, link) => {
+    const item = buildGraphItem(neighbor, { ...row, type, doc_path: path }, "x", false);
+    expect(item.url).toBe(`https://github.com/${row.repo}/${link}`);
+    expect(item[field]).toBe(path);
+  });
+
   it("inlines content only when the caller asked for it", () => {
     expect(buildGraphItem(neighbor, row, "x", false).content).toBeUndefined();
     expect(buildGraphItem(neighbor, row, "x", true).content).toBe("body text");

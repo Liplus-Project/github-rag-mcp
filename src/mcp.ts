@@ -55,6 +55,7 @@ import {
 } from "./fts.js";
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
 import { queryNeighbors, getDocsByVectorIds, graphSeeds, issueSlug, type GraphNeighbor } from "./graph.js";
+import { encodeRepoPath } from "./github-path.js";
 import { runScan, type ScanResult } from "./scan.js";
 import {
   fetchStoredContent,
@@ -193,10 +194,10 @@ function resolveRow(p: RowPayload | undefined): ResolvedRow {
 /** Canonical GitHub URL for a resolved row, by type. */
 function buildResultUrl(r: ResolvedRow): string {
   if (r.type === "release" && r.tagName) {
-    return `https://github.com/${r.repo}/releases/tag/${r.tagName}`;
+    return `https://github.com/${r.repo}/releases/tag/${encodeRepoPath(r.tagName)}`;
   }
   if (r.type === "doc" && r.docPath) {
-    return `https://github.com/${r.repo}/blob/main/${r.docPath}`;
+    return `https://github.com/${r.repo}/blob/main/${encodeRepoPath(r.docPath)}`;
   }
   if (r.type === "wiki_doc" && r.wikiPath) {
     return `https://github.com/${r.repo}/wiki/${encodeURIComponent(r.wikiPath)}`;
@@ -307,9 +308,9 @@ export function buildGraphItem(
   const isItem = isIssueOrPull(type) && repo !== "" && number > 0;
   const url =
     type === "wiki_doc" && repo && path
-      ? `https://github.com/${repo}/wiki/${path}`
+      ? `https://github.com/${repo}/wiki/${encodeURIComponent(path)}`
       : type === "doc" && repo && path
-        ? `https://github.com/${repo}/blob/HEAD/${path}`
+        ? `https://github.com/${repo}/blob/HEAD/${encodeRepoPath(path)}`
         : isItem
           ? `https://github.com/${repo}/issues/${number}`
           : "";
@@ -1340,7 +1341,7 @@ async function inlineDocContent<
       const docPath = row.doc_path;
       const itemRepo = row.repo ?? fallbackRepo ?? "";
       if (!docPath || !itemRepo) return;
-      const url = new URL(`${GITHUB_API}/repos/${itemRepo}/contents/${docPath}`);
+      const url = new URL(`${GITHUB_API}/repos/${itemRepo}/contents/${encodeRepoPath(docPath)}`);
       try {
         const res = await fetch(url.toString(), { headers });
         if (!res.ok) return;

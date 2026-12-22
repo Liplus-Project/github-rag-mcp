@@ -26,6 +26,7 @@ import type {
   PRReviewCommentRecord,
 } from "./types.js";
 import { entityFields, entityKey, groupByEntity, type EntityFields } from "./aggregate.js";
+import { encodeRepoPath } from "./github-path.js";
 
 /** Result types scan mode can emit; `all` is the union filter value. */
 export type ScanType =
@@ -266,7 +267,7 @@ export async function runScan(
       labels: [],
       milestone: "",
       assignees: [],
-      url: `https://github.com/${r.repo}/releases/tag/${r.tagName}`,
+      url: `https://github.com/${r.repo}/releases/tag/${encodeRepoPath(r.tagName)}`,
       updated_at: r.publishedAt,
       created_at: r.createdAt,
       tag_name: r.tagName,
@@ -284,7 +285,7 @@ export async function runScan(
       labels: [],
       milestone: "",
       assignees: [],
-      url: `https://github.com/${d.repo}/blob/main/${d.path}`,
+      url: `https://github.com/${d.repo}/blob/main/${encodeRepoPath(d.path)}`,
       updated_at: d.updatedAt,
       created_at: d.updatedAt,
       doc_path: d.path,
