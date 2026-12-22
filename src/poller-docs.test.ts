@@ -172,6 +172,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("poller: pollDocs content fetch", () => {
+  it("reads a changed doc whose path has #, ?, % and a space from its encoded URL", async () => {
+    const path = "docs/a b/50%20#1?.md";
+    const store = makeDocStore([staleStored(path)]);
+    const { contentFetches } = stubTree([path]);
+
+    await pollDocs(REPO, makeDocEnv().env, store.stub);
+
+    expect(contentFetches).toEqual(["docs/a%20b/50%2520%231%3F.md"]);
+    expect(processAndUpsertDocMock).toHaveBeenCalledTimes(1);
+    expect(processAndUpsertDocMock.mock.calls[0]).toContain(path);
+  });
+});
+
 describe("poller: pollDocs delete fan-out", () => {
   it("reaps only the doc absent from the tree, on all three surfaces", async () => {
     // One doc still in the store, gone from the tree. All three surfaces are

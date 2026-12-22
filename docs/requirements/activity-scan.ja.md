@@ -6,7 +6,7 @@
 
 ## 要求
 
-- **R-1 スキャンへの切り替え** — `vector_ids` が無く `query` が空か省略のとき、Vectorize・FTS5・再順位付けを通らず、構造化ストアから各面（issue / PR・release・文書・Wiki・diff・コメント・review）の行を集める。並びは `sort` の `updated_desc`（省略時）か `created_desc`。
+- **R-1 スキャンへの切り替え** — `vector_ids` が無く `query` が空か省略のとき、Vectorize・FTS5・再順位付けを通らず、構造化ストアから各面（issue / PR・release・文書・Wiki・diff・コメント・review）の行を集める。並びは `sort` の `updated_desc`（省略時）か `created_desc`。文書の URL はパスの各部分を符号化し、`#`・`?`・`%`・空白を含むパスでもその文書を指す。`doc_path` は元のパスのまま返す。
 - **R-2 時間の窓** — 窓は半開区間 `[since, until)` で、各面がそれぞれの時刻の列（更新時刻・公開時刻・commit 日時）に対して、ストア側の条件として適用する。窓の中は新しい順に面ごとの上限まで読む。窓に行があれば、窓がどれほど古くても返る。
 - **R-3 既定の窓** — `since` を省くと `until` の 7 日前、`until` も省くと現在の 7 日前を使う。
 - **R-4 文書の path prefix** — `type: "doc"` の `path_prefix` はストア側の問い合わせに渡し、返った行も前方一致で確かめる。prefix 外の新しい文書がどれほど多くても、prefix 内の行が返る。
@@ -29,7 +29,7 @@
 
 ## 合格条件
 
-- **R-1** — スキャンで dense・sparse・再順位付けが呼ばれない。各面に 1 行ずつあるとき全面の行が返り、省略時と `updated_desc` では更新の新しい順、`created_desc` では作成の新しい順に並ぶ。
+- **R-1** — スキャンで dense・sparse・再順位付けが呼ばれない。各面に 1 行ずつあるとき全面の行が返り、省略時と `updated_desc` では更新の新しい順、`created_desc` では作成の新しい順に並ぶ。`#`・`?`・`%`・空白を含むパスの文書の URL は符号化され、`doc_path` は元のまま。ふつうの英数字のパスの URL は変わらない。
 - **R-2** — 1,200 行を超える索引の古い広い窓・古い狭い窓に、その窓の行がちょうど返る。新しい側の窓も従来どおり返る。`since` の時刻の行は含まれ、`until` の時刻の行は含まれない。上限を超える窓では新しい側から上限件が返る。各面は自分の時刻の列で窓を切る。
 - **R-3** — `until` だけを渡すと、`until` の 7 日前から `until` までが窓になる。
 - **R-4** — prefix 外の新しい文書が上限を埋める状況でも、prefix 内の文書が返る。
@@ -41,7 +41,7 @@
 
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（スキャンの経路を通る）。`src/hybrid-search.workers.test.ts` 「scans by time without dense, sparse or rerank when the query is omitted」、同じく「… is empty」、「collects every surface in time order, without vector_id, when sort is …」の 3 件（省略・`updated_desc`・`created_desc`）。
+- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（スキャンの経路を通る）。`src/hybrid-search.workers.test.ts` 「scans by time without dense, sparse or rerank when the query is omitted」、同じく「… is empty」、「collects every surface in time order, without vector_id, when sort is …」の 3 件（省略・`updated_desc`・`created_desc`）。URL の符号化は `src/scan.workers.test.ts` 「encodes #, ?, % and a space in a doc's link and leaves doc_path as stored」。
 - **R-2** — `src/scan.workers.test.ts` 「reaches a wide old window (was: 0 results, index held 1,200+ rows)」、「reaches a narrow old window and returns exactly its rows」、「keeps the newest-side window working (the case that never broke)」。`src/store.workers.test.ts` の recency window 群（「reaches a window older than the newest `limit` rows」、「treats the window as half-open: since inclusive, until exclusive」、「caps inside the window, newest first, when the window overflows」、「keeps the repo filter and the window independent」、「passes `until` through the /recent-diffs endpoint」、「omitting `until` still means up to now」、「windows the other surfaces on their own timestamp column」）。
 - **R-3** — `src/scan.workers.test.ts` 「anchors the default `since` to `until` when only `until` is given」。
 - **R-4** — `src/scan.workers.test.ts` 「pushes the prefix below the recency cap instead of starving matching docs」。

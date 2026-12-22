@@ -37,6 +37,7 @@ import {
   type GitHubPRReviewCommentData,
 } from "./pipeline.js";
 import { deleteFtsRow } from "./fts.js";
+import { encodeRepoPath } from "./github-path.js";
 import { deleteEdgesForVector, indexIssueEdges } from "./graph.js";
 import {
   INVOCATION_LIMITS,
@@ -1011,7 +1012,7 @@ async function fetchFileContent(
   token: string,
   budget: RunBudget,
 ): Promise<string> {
-  const url = `https://api.github.com/repos/${repo}/contents/${path}`;
+  const url = `https://api.github.com/repos/${repo}/contents/${encodeRepoPath(path)}`;
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,

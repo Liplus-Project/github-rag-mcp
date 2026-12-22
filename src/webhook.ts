@@ -10,6 +10,7 @@ import { docSparseEnabled, gitBlobSha } from "./doc-sparse.js";
 import type { Env } from "./types.js";
 import { githubReadToken } from "./github-app-auth.js";
 import { isGitHubWebhookIP } from "./github-ip.js";
+import { encodeRepoPath } from "./github-path.js";
 import {
   processAndUpsertIssue,
   processAndUpsertRelease,
@@ -161,7 +162,7 @@ async function fetchFileContent(
   path: string,
   token: string,
 ): Promise<string> {
-  const url = `https://api.github.com/repos/${repo}/contents/${path}`;
+  const url = `https://api.github.com/repos/${repo}/contents/${encodeRepoPath(path)}`;
 
   const resp = await fetch(url, {
     headers: {

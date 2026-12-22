@@ -551,6 +551,26 @@ describe("scan mode: document path prefix", () => {
 });
 
 
+describe("scan mode: document links", () => {
+  it("encodes #, ?, % and a space in a doc's link and leaves doc_path as stored", async () => {
+    const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("scan-doc-link"));
+    await runInDurableObject(stub, (s: IssueStore) => {
+      s.upsertDoc({ repo: REPO, path: "docs/a b/50%20#1?.md", blobSha: "a", updatedAt: "2026-08-02T00:00:00Z" });
+      s.upsertDoc({ repo: REPO, path: "docs/plain.md", blobSha: "b", updatedAt: "2026-08-01T00:00:00Z" });
+    });
+
+    const out = await runScan(stub, {
+      repo: REPO, type: "doc", topK: 10, sort: "updated_desc",
+      since: "2026-08-01T00:00:00Z", until: "2026-08-03T00:00:00Z",
+    });
+
+    expect(out.rows.map((row) => [row.doc_path, row.url])).toEqual([
+      ["docs/a b/50%20#1?.md", `https://github.com/${REPO}/blob/main/docs/a%20b/50%2520%231%3F.md`],
+      ["docs/plain.md", `https://github.com/${REPO}/blob/main/docs/plain.md`],
+    ]);
+  });
+});
+
 describe("scan mode: unmatched repo (#221)", () => {
   const params = {
     repo: REPO, type: "doc" as const, topK: 3, sort: "updated_desc" as const,
