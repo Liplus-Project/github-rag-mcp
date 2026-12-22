@@ -40,12 +40,12 @@
 
 CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（モードの分岐を通る）。モード選択そのものの確認は未。
-- **R-2** — `src/fts.workers.test.ts` 「filters by repo」、「filters by type within a repo」、「pre-filters doc candidates by repository-relative path prefix」（sparse 側）。dense 側の絞り込みは未。
+- **R-1** — `src/literal-query.workers.test.ts` 「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」（モードの分岐を通る）。`src/hybrid-search.workers.test.ts` の mode selection 群（「fetches the named rows when vector_ids is given with a query」、「scans by time without dense, sparse or rerank when the query is empty」ほか 3 件）。
+- **R-2** — `src/fts.workers.test.ts` 「filters by repo」、「filters by type within a repo」、「pre-filters doc candidates by repository-relative path prefix」（sparse 側）。`src/hybrid-search.workers.test.ts` 「restricts the dense and the sparse candidates by …」の 8 件（repo・state・種類・milestone・`path_prefix` を両側で。dense 側は、渡された絞り込みを適用する Vectorize の代役で確かめる）。
 - **R-3** — `src/fts.test.ts` の reciprocalRankFusion 群（「pins the RRF formula score = sum 1/(k+rank), default k=60」ほか）。
-- **R-4** — 未。
+- **R-4** — `src/hybrid-search.workers.test.ts` 「keeps only the fused candidates that carry …」の 4 件（label 1 つ、複数の label すべて、`assignee`、両方の併用。融合後の適用は、候補の件数と残った候補の順位・score が絞り込み無しの呼び出しと同じことで確かめる）。
 - **R-5** — [再順位付け](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.ja.md)、[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) のテスト。
-- **R-6** — `mcp-server/test/search-tool-schema.test.js` 「fusion guidance names sparse_only for exact strings and the literal-query hint」（説明文）。切り替えの動作は未。
+- **R-6** — `mcp-server/test/search-tool-schema.test.js` 「fusion guidance names sparse_only for exact strings and the literal-query hint」（説明文）。`src/hybrid-search.workers.test.ts` の fusion switch 群（「queries both sides and joins them when fusion is omitted」、同じく「… is rrf」、「does not query the sparse side under dense_only」、「does not embed the query or query the dense side under sparse_only」）。
 - **R-7** — `src/literal-query.test.ts` の isLiteralQuery 群と literalQueryHint 群。`src/literal-query.workers.test.ts` 「adds the hint to a default call and leaves the response otherwise equal to explicit rrf」、「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」。
 - **R-8** — `src/mcp-stateless-contract.test.ts` 「publishes the full search schema over the modern wire」。
 - **R-9** — `src/fts.test.ts` の detectUnmatchedFilters 群（「flags repo when the filter value selects no indexed row」ほか 7 件）。`src/fts.workers.test.ts` 「separates an unmatched repo filter from a genuine zero-hit search」、「matches the full slug exactly (no prefix or suffix match)」、「checks the prefix inside the selected repository」。`mcp-server/test/search-tool-schema.test.js` 「repo description states the full-slug exact match and the unmatched-filter signal」。
