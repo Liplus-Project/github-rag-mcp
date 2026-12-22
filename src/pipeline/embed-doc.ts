@@ -127,6 +127,7 @@ export async function processAndUpsertDoc(
  * @param pageName    GitHub Wiki page slug (dash-separated, e.g., "Home" or "Foo-Bar")
  * @param extension   Markup file extension that serves the page (e.g., "md", "markdown", "org")
  * @param content     Raw markup content fetched from raw.githubusercontent.com/wiki
+ * @param wikiSlugs   Every page the wiki lists now, so a mention of one not yet indexed is linked
  * @returns UpsertResult indicating what happened
  */
 export async function processAndUpsertWikiDoc(
@@ -136,6 +137,7 @@ export async function processAndUpsertWikiDoc(
   pageName: string,
   extension: string,
   content: string,
+  wikiSlugs: string[] = [],
 ): Promise<UpsertResult> {
   const now = new Date().toISOString();
 
@@ -190,7 +192,7 @@ export async function processAndUpsertWikiDoc(
     // Additive: the default retrieval path never reads these. Failures here must
     // not break indexing of the page itself.
     try {
-      await indexWikiEdges(env.DB_FTS, repo, pageName, wvid, content);
+      await indexWikiEdges(env.DB_FTS, repo, pageName, wvid, content, wikiSlugs);
     } catch (edgeErr) {
       console.error(
         `Failed to index graph edges for wiki ${repo}/${pageName}:`,

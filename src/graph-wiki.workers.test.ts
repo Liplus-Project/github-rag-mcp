@@ -53,11 +53,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Index one page the way the wiki poller does. */
-async function indexPage(repo: string, slug: string, body: string): Promise<void> {
+/** Index one page the way the wiki poller does; `listed` is the wiki's page list. */
+async function indexPage(repo: string, slug: string, body: string, listed: string[] = []): Promise<void> {
   const store = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global"));
   const result = await processAndUpsertWikiDoc(
-    bindings, store as unknown as DurableObjectStub, repo, slug, "md", body,
+    bindings, store as unknown as DurableObjectStub, repo, slug, "md", body, listed,
   );
   expect(result.embedded).toBe(true);
 }
@@ -118,6 +118,33 @@ describe("wiki mention edges at indexing", () => {
     expect(await edges("synthetic/mention-here")).toEqual([]);
   });
 
+  // Issue #354: the source is unchanged afterwards, so no later run would add the edge.
+  it("links a listed page the wiki cron has not indexed yet", async () => {
+    const repo = "synthetic/mention-listed";
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes(".wiki.git/info/refs")) return new Response("refs");
+      if (url.endsWith("/wiki/_pages")) {
+        return new Response(["early", "later-page"].map((p) => `<a href="/${repo}/wiki/${p}">${p}</a>`).join("\n"));
+      }
+      const page = url.match(/\/([^/]+)\.md$/)?.[1] ?? "";
+      const body: Record<string, string> = { Home: "Start.", early: "See later-page and no-such-page.", "later-page": "End." };
+      return page in body ? new Response(body[page]) : new Response("not found", { status: 404 });
+    });
+    const ctx = createExecutionContext();
+    await worker.scheduled(
+      { cron: "45 * * * *", scheduledTime: Date.now(), noRetry() {} } as ScheduledController,
+      { ...bindings, POLL_REPOS: repo } as never,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(await edgeRows(repo)).toEqual([{
+      src_vector_id: await wikiDocVectorId(repo, "early"), dst_vector_id: await wikiDocVectorId(repo, "later-page"),
+      src_slug: "early", dst_slug: "later-page", edge_kind: "mention",
+    }]);
+  });
+
   it("replaces a page's edges when it is indexed again", async () => {
     const repo = "synthetic/mention-replace";
     await indexPage(repo, "alpha-decision", "First page.");
@@ -166,7 +193,7 @@ describe("/admin/backfill-edges for the wiki", () => {
     ).bind(await wikiDocVectorId(repo, "alpha-decision"), repo).run();
     aiCalls = [];
 
-    const summary = { repo, wikiPagesProcessed: 3, edgesWritten: 3 };
+    const summary = { repo, wikiPagesProcessed: 3, edgesWritten: 3, truncatedSkipped: 0 };
     expect(await rebuild(`repo=${repo}`)).toEqual(summary);
     expect(await edges(repo)).toEqual(whole);
     expect(await rebuild(`repo=${repo}&kind=wiki`)).toEqual(summary);
@@ -175,6 +202,33 @@ describe("/admin/backfill-edges for the wiki", () => {
     expect(await edges(neighbour)).toEqual(["beta-decision -mention-> alpha-decision"]);
     expect(aiCalls).toEqual([]);
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("leaves a page whose stored text was cut alone, and counts it", async () => {
+    const repo = "synthetic/mention-truncated";
+    await indexPage(repo, "alpha-decision", "First page.");
+    await indexPage(repo, "long", `${"filler ".repeat(2000)}alpha-decision`);
+    await indexPage(repo, "short", "See alpha-decision.");
+    const whole = ["long -mention-> alpha-decision", "short -mention-> alpha-decision"];
+    expect(await edges(repo)).toEqual(whole);
+
+    expect(await rebuild(`repo=${repo}`)).toEqual({
+      repo, wikiPagesProcessed: 2, edgesWritten: 1, truncatedSkipped: 1,
+    });
+    expect(await edges(repo)).toEqual(whole);
+  });
+
+  it("keeps an edge to a page that is not indexed while the body still mentions it", async () => {
+    const repo = "synthetic/mention-unindexed";
+    await indexPage(repo, "source", "See later-page.", ["source", "later-page", "gone-page"]);
+    await indexPage(repo, "other", "Mentions nothing.", ["source", "later-page", "gone-page"]);
+    await env.DB_FTS.prepare(
+      `INSERT INTO doc_edges (src_vector_id, dst_vector_id, repo, src_slug, dst_slug, edge_kind, updated_at)
+       VALUES (?, 'synthetic', ?, 'other', 'gone-page', 'mention', '2026-01-01T00:00:00Z')`,
+    ).bind(await wikiDocVectorId(repo, "other"), repo).run();
+
+    await rebuild(`repo=${repo}`);
+    expect(await edges(repo)).toEqual(["source -mention-> later-page"]);
   });
 });
 
