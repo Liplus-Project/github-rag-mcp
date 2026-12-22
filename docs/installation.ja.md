@@ -126,6 +126,9 @@ OAuth と repository access 用の GitHub App を作成する。
 
 - Issues
 - Pull requests
+- Issue comment
+- Pull request review
+- Pull request review comment
 - Push
 - Release
 

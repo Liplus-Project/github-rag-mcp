@@ -126,6 +126,9 @@ Subscribe to these events:
 
 - Issues
 - Pull requests
+- Issue comment
+- Pull request review
+- Pull request review comment
 - Push
 - Release
 
