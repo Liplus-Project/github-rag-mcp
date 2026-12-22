@@ -95,7 +95,7 @@
         "type": "boolean"
       },
       "sort": {
-        "description": "Result ordering. Default: \"relevance\" when query is non-empty, \"updated_desc\" when query is empty. \"updated_desc\" / \"created_desc\" force time-ordered output and override ranker scores.",
+        "description": "Result ordering. Default: \"relevance\" when query is non-empty, \"updated_desc\" when query is empty. \"updated_desc\" / \"created_desc\" force time-ordered output and override ranker scores. \"created_desc\" orders by creation time only in scan mode: with a query it orders by updated_at, because the search index holds no creation time.",
         "type": "string",
         "enum": [
           "relevance",

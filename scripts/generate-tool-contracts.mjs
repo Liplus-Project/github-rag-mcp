@@ -3,11 +3,15 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { transpileModule, ModuleKind, ScriptTarget } from 'typescript';
 import { z } from 'zod';
-async function load(name) {
-  const source = readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8');
-  const js = transpileModule(source, { compilerOptions: { module: ModuleKind.ES2022, target: ScriptTarget.ES2022 } }).outputText.replace(/from ["']zod["']/g, `from ${JSON.stringify(import.meta.resolve('zod'))}`);
-  return import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+// A data: module cannot resolve a relative import, so each one is inlined as its own data: module.
+// Type-only imports are gone after transpiling; an import cycle is not supported.
+function moduleUrl(url) {
+  const source = readFileSync(url, 'utf8');
+  const js = transpileModule(source, { compilerOptions: { module: ModuleKind.ES2022, target: ScriptTarget.ES2022 } }).outputText.replace(/from ["']zod["']/g, `from ${JSON.stringify(import.meta.resolve('zod'))}`)
+    .replace(/from ["'](\.{1,2}\/[^"']+)\.js["']/g, (_, path) => `from ${JSON.stringify(moduleUrl(new URL(`${path}.ts`, url)))}`);
+  return 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
 }
+const load = (name) => import(moduleUrl(new URL(`../src/${name}.ts`, import.meta.url)));
 const memory = await load('memory-contract');
 const search = await load('search-contract');
 const save = (name, data) => writeFileSync(new URL(`../mcp-server/server/${name}.json`, import.meta.url), JSON.stringify(data, null, 2) + '\n');

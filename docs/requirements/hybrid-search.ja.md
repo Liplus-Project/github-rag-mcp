@@ -16,6 +16,7 @@
 - **R-8 返す値** — 各結果は repository・種類・state・label・milestone・assignee・URL・融合 score・`vector_id` と、`dense_score`・`sparse_score`・`dense_rank`・`sparse_rank`・`rerank_score` を持つ。応答の上位には `fusion`、`dense_candidates`、`sparse_candidates`、`rerank_requested`、`rerank_applied`、`filters_unmatched` を持つ。文書の URL はパスの各部分を符号化し、`#`・`?`・`%`・空白を含むパスでもその文書を指す。`doc_path` は元のパスのまま返す。release の URL も tag を同じように符号化し、tag の `/` は区切りのまま残す。
 - **R-9 絞り込みの不成立** — `repo` はフルスラッグ（`owner/repo`）の完全一致。候補が 0 件のときだけ存在確認を行い、指定した repository に索引済みの行が 1 件も無ければ `filters_unmatched` に `repo` を、repository はあるがその中に `path_prefix` に当たる文書が無ければ `path_prefix` を載せる。`filters_unmatched` は常に存在し、`[]` は不一致が確認されなかったことを表す。確認自体が失敗したときは何も載せない。
 - **R-10 文書の path prefix** — `path_prefix` は `type: "doc"` のときだけ使える。repository からの相対 directory で、末尾が `/`、先頭 `/`・バックスラッシュ・NUL・空の segment・`.` / `..` を含まず、UTF-8 で 64 バイト以内。満たさない値は拒否する。前方一致は、その prefix で始まる path だけを含み、隣の directory を含まない。
+- **R-11 時刻順** — `sort` が `updated_desc` か `created_desc` のときは、score ではなく更新時刻の新しい順に並べる。索引は作成時刻を持たないので、`created_desc` も更新時刻で並び、`sort` の説明にそう書く。作成時刻で並ぶのは[時系列スキャン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/activity-scan.ja.md)だけである。
 
 ## 適用範囲
 
@@ -35,6 +36,7 @@
 - **R-9** — 存在しない repository、短い repository 名には `filters_unmatched: ["repo"]` が付く。存在する repository での本当の 0 件では `[]`。候補があるときは確認の読み取りが起きない。repository が不一致のときは `path_prefix` を責めない。
   - 失敗時: 確認の読み取りが失敗したときは `[]` で、不一致を主張しない。
 - **R-10** — `docs/` は通り、`docs`・`/docs/`・`docs/../x/` は拒否され、`type` が `doc` 以外では使えない。64 バイトの判定は JavaScript の文字数ではなく UTF-8 バイト数。`docs/` の範囲に `docs-old/` が入らない。
+- **R-11** — `query` があるとき、`updated_desc` でも `created_desc` でも、score の順ではなく更新の新しい順に返る。`sort` の説明に、`query` があるときの `created_desc` が更新時刻で並ぶことが書かれている。
 
 ## 確認方法
 
@@ -50,6 +52,7 @@ CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実�
 - **R-8** — `src/mcp-stateless-contract.test.ts` 「publishes the full search schema over the modern wire」。URL の符号化は `src/hybrid-search.workers.test.ts` 「encodes #, ?, % and a space in a doc's link and leaves doc_path as stored」。release の URL は同じファイルの 「encodes # and % in a release's link, keeping the tag's /」。
 - **R-9** — `src/fts.test.ts` の detectUnmatchedFilters 群（「flags repo when the filter value selects no indexed row」ほか 6 件）。`src/fts.workers.test.ts` 「separates an unmatched repo filter from a genuine zero-hit search」、「matches the full slug exactly (no prefix or suffix match)」、「checks the prefix inside the selected repository」。`mcp-server/test/search-tool-schema.test.js` 「repo description states the full-slug exact match and the unmatched-filter signal」。
 - **R-10** — `src/path-prefix.test.ts` 全件。`mcp-server/test/search-tool-schema.test.js` 「path_prefix is exposed as a doc-only directory filter」。
+- **R-11** — `src/hybrid-search.workers.test.ts` 「orders by update time, not score, when sort is …」の 2 件。`mcp-server/test/search-tool-schema.test.js` 「descriptions state where vector_id is absent and what created_desc orders by」（説明文）。
 
 ## 実現
 

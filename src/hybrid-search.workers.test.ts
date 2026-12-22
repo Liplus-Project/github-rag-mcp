@@ -352,6 +352,18 @@ describe("time window (R-4, #387)", () => {
   });
 });
 
+describe("time order with a query (R-11, #375)", () => {
+  it.each(["updated_desc", "created_desc"])("orders by update time, not score, when sort is %s", async (sort) => {
+    const repo = "hybrid/time-order";
+    addDense(repo, "order-old", { number: 1, updatedAt: "2026-12-01T00:00:00Z" }, 0.9);
+    addDense(repo, "order-new", { number: 2, updatedAt: "2026-12-03T00:00:00Z" }, 0.8);
+    addDense(repo, "order-middle", { number: 3, updatedAt: "2026-12-02T00:00:00Z" }, 0.7);
+    const args = { repo, query: "needle", rerank: false };
+    expect(ids(await search(args))).toEqual(["order-old", "order-new", "order-middle"]);
+    expect(ids(await search({ ...args, sort }))).toEqual(["order-new", "order-middle", "order-old"]);
+  });
+});
+
 describe("fusion switch (R-6)", () => {
   const repo = "hybrid/fusion";
 

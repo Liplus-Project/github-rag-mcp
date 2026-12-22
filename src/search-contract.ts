@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FETCH_CONTENT_MAX_CHARS, FETCH_MAX_VECTOR_IDS } from "./fetch.js";
 export const INCLUDE_CONTENT_MAX_DOCS = 5;
 export const searchInputSchema = z.object({
         doc_context: z.enum(['prefix', 'matched']).optional().default('prefix').describe(
@@ -109,7 +110,9 @@ export const searchInputSchema = z.object({
           .optional()
           .describe(
             "Result ordering. Default: \"relevance\" when query is non-empty, \"updated_desc\" when query is empty. " +
-              "\"updated_desc\" / \"created_desc\" force time-ordered output and override ranker scores.",
+              "\"updated_desc\" / \"created_desc\" force time-ordered output and override ranker scores. " +
+              "\"created_desc\" orders by creation time only in scan mode: with a query it orders by updated_at, " +
+              "because the search index holds no creation time.",
           ),
         since: z
           .string().max(256)
@@ -149,8 +152,7 @@ export const searchInputSchema = z.object({
               "Graph-axis bodies remain the indexed copy, marked content_source=index."
           ),
         vector_ids: z
-          .array(z.string().max(256)).max(50)
-          .max(50)
+          .array(z.string().max(256)).max(FETCH_MAX_VECTOR_IDS)
           .optional()
           .describe(
             "Stored-content fetch. Pass the vector_id values carried by earlier search-mode results " +
@@ -161,10 +163,10 @@ export const searchInputSchema = z.object({
               "sort, and every metadata filter are ignored when this is present, because the rows are named " +
               "rather than selected. " +
               "The text is the INDEXED copy of the body (the embedding input), truncated at " +
-              `${8000} characters — not the live source. Each row carries content_truncated ` +
+              `${FETCH_CONTENT_MAX_CHARS} characters — not the live source. Each row carries content_truncated ` +
               "so a prefix is never mistaken for a whole body, and the response carries content_source: \"index\". " +
               "Unknown or stale ids are listed in not_found and the remaining rows still return. " +
-              `Max ${50} ids per call. ` +
+              `Max ${FETCH_MAX_VECTOR_IDS} ids per call. ` +
               "Treat vector_id as a handle for a row you just found, not a durable identifier: the id scheme " +
               "has been migrated before and may be again, so do not store one for later use.",
           ),
