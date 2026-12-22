@@ -6,7 +6,7 @@ GitHub で issue・PR・release・コメント・review・push が起きたと�
 
 ## 要求
 
-- **R-1 受け付けの検証** — `POST /webhooks/github` は、送信元が GitHub の webhook 用 IP で、かつ `X-Hub-Signature-256` が `GITHUB_WEBHOOK_SECRET` による本文の HMAC-SHA256 と一致するときだけ処理する。IP が外れれば 403、署名が無いか一致しなければ 401、secret が未設定なら 500 を返し、何も書かない。
+- **R-1 受け付けの検証** — `POST /webhooks/github` は、送信元が GitHub の webhook 用 IP で、かつ `X-Hub-Signature-256` が `GITHUB_WEBHOOK_SECRET` による本文の HMAC-SHA256 と一致するときだけ処理する。IP は IPv4・IPv6 とも GitHub の meta API が `hooks` で返す範囲と照合し、IPv6 の表記の違い（`::` の省略、大文字小文字）は同じアドレスとして、IPv4 射影アドレス（`::ffff:a.b.c.d`）は IPv4 として扱う。範囲が取れないときは組み込みの範囲を使う。送信元は `CF-Connecting-IP` で見る。Cloudflare を通った要求には必ず付くヘッダなので、無い要求はローカル実行とみなして IP の照合だけを省く。IP が範囲を外れるか、アドレスとして読めなければ 403、署名が無いか一致しなければ 401、secret が未設定なら 500 を返し、何も書かない。
 - **R-2 対象イベント** — `issues`、`pull_request`、`release`、`push`、`issue_comment`、`pull_request_review`、`pull_request_review_comment` を処理する。それ以外のイベントには 202 と `action: "ignored"` を返し、何も書かない。
 - **R-3 issue / PR / release** — 作成・更新の配信では、本文が変わっていれば埋め込みを作り直して dense・sparse の両索引と構造化ストアを更新する。本文が同じで state・label・milestone・assignee だけが変わったときは、埋め込みを作り直さずに両索引のメタデータを更新する（[埋め込みと索引への書き込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/embedding-and-indexing.ja.md) R-4）。削除の配信では dense・sparse の両索引から消す。
 - **R-4 コメントと review** — issue / PR のコメント、PR の review、行コメントを親の issue / PR 番号に紐づけて索引する。送信者のログインが `[bot]` で終わるもの、前後の空白を除いた本文が 10 文字未満のものは索引しない。
@@ -23,7 +23,7 @@ GitHub で issue・PR・release・コメント・review・push が起きたと�
 
 ## 合格条件
 
-- **R-1** — GitHub の公開例の署名を持つ本文が受け付けられる。本文を 1 バイトでも変える、secret を変える、署名の形が崩れている（接頭辞なし・空）ときは 401 で、どの索引にも書き込みが起きない。
+- **R-1** — GitHub の公開例の署名を持つ本文が受け付けられる。本文を 1 バイトでも変える、secret を変える、署名の形が崩れている（接頭辞なし・空）ときは 401 で、どの索引にも書き込みが起きない。署名が正しくても、範囲外の IPv4・IPv6 とアドレスとして読めない値は 403 で、書き込みが起きない。範囲内の IPv4・IPv6 は表記によらず受け付けられ、範囲が取れないときも GitHub の IPv4・IPv6 は受け付けられる。`CF-Connecting-IP` の無い配信は、署名が正しければ受け付けられ、署名が無ければ 401 になる。
 - **R-2** — 対象外のイベント（例: `star`）に 202 と `action: "ignored"` が返る。
 - **R-3** — issue の本文を変えると、検索で新しい本文が返る。label だけを変えると、埋め込みの呼び出しが起きずに label の絞り込み結果が変わる。削除した issue は検索に出ない。
 - **R-4** — `[bot]` の送信者のコメントと 10 文字未満のコメントが検索に出ない。ログインに `bot` を含むだけの人間のコメントは索引される。
@@ -37,7 +37,7 @@ GitHub で issue・PR・release・コメント・review・push が起きたと�
 
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — `src/webhook.test.ts` 「accepts a signature matching GitHub's published example vector」、「rejects a tampered body」、「rejects a wrong secret」、「rejects malformed / unprefixed / empty signatures」。入口からの 403・500・401 と、何も書かれないことは `src/webhook-ingestion.workers.test.ts` 「answers 403 and writes nothing when the sender is outside GitHub's hook ranges」、「indexes the same delivery from inside GitHub's hook ranges」、「answers 500 and writes nothing when the secret is unset」、「answers 401 and writes nothing when the signature is missing or does not match」。いずれも IPv4 の送信元で見る。IPv6 の送信元と `CF-Connecting-IP` の無い配信は未。
+- **R-1** — `src/webhook.test.ts` 「accepts a signature matching GitHub's published example vector」、「rejects a tampered body」、「rejects a wrong secret」、「rejects malformed / unprefixed / empty signatures」。入口からの 403・500・401 と、何も書かれないことは `src/webhook-ingestion.workers.test.ts` 「answers 403 and writes nothing when the sender is outside GitHub's hook ranges」、「indexes the same delivery from inside GitHub's hook ranges (%s)」（`%s` は送信元のアドレス）、「answers 403 and writes nothing when the sender address is unreadable」、「indexes a delivery without CF-Connecting-IP, still requiring the signature」、「answers 500 and writes nothing when the secret is unset」、「answers 401 and writes nothing when the signature is missing or does not match」。アドレスの表記と範囲の境界、組み込みの範囲は `src/github-ip.test.ts` 「reads %s as the listed address」、「rejects %s, next to a listed address or range」、「rejects %j, which is not an address」、「matches an address only against ranges of its own family」、「skips an unreadable range and still matches the others」、「falls back to the built-in ranges when GitHub's are unavailable」。
 - **R-2** — `src/webhook-ingestion.workers.test.ts` 「indexes the %s event」、「ignores the %s event and writes nothing」（`%s` はイベント名。前者は処理する 7 種）。
 - **R-3** — メタデータだけの更新は `src/pipeline/embed-issue.test.ts` 「writes both the dense and the sparse side, then advances the baseline」ほか（[埋め込みと索引への書き込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/embedding-and-indexing.ja.md) R-4）。入口からは `src/webhook-ingestion.workers.test.ts` 「follows a metadata-only change in both indexes without embedding」。本文の更新と削除の配信は同じファイルの「re-embeds an edited $name body and updates both indexes and the store」、「removes a deleted $name from both indexes and leaves the others」（`$name` は `issue` / `pull request` / `release`）。
 - **R-4** — `src/pipeline/ingest-filter.test.ts` 「flags [bot]-suffixed logins」、「passes human logins (including ones containing 'bot')」、「rejects short / whitespace-only bodies」、「accepts bodies whose trimmed length is at or above the floor」。
