@@ -38,6 +38,29 @@ describe("parseRelatedIssues: the `## Related Issues` line format (#305)", () =>
     ]);
   });
 
+  it("reads a target written as a GitHub issue or PR URL (#395)", () => {
+    const body = [
+      "## Related Issues",
+      `- depends-on: https://github.com/${REPO}/issues/327 — same repository`,
+      `- similar: https://github.com/${REPO.toUpperCase()}/issues/328 — other letter case`,
+      "- previously-solved: https://github.com/Liplus-Project/pullcept/pull/780 — a PR",
+      "- supersedes: https://github.com/Liplus-Project/pullcept/issues/7#issuecomment-123 — a comment on it",
+      "- similar: https://github.com/Liplus-Project/pullcept/issues/8",
+      `- similar: https://github.com/${REPO}/issues/305 — the source itself`,
+      "- similar: https://github.com/Liplus-Project/pullcept/commit/123 — not an issue",
+      "- similar: https://github.com/Liplus-Project/pullcept/issues — no number",
+      "- similar: https://example.com/Liplus-Project/pullcept/issues/9 — another host",
+      "- similar: http://github.com.example.com/a/b/issues/10 — another host",
+    ].join("\n");
+    expect(parseRelatedIssues(REPO, 305, body)).toEqual([
+      { relation: "depends-on", repo: REPO, number: 327 },
+      { relation: "similar", repo: REPO, number: 328 },
+      { relation: "previously-solved", repo: "Liplus-Project/pullcept", number: 780 },
+      { relation: "supersedes", repo: "Liplus-Project/pullcept", number: 7 },
+      { relation: "similar", repo: "Liplus-Project/pullcept", number: 8 },
+    ]);
+  });
+
   it("covers exactly the five labels", () => {
     expect([...RELATED_ISSUE_RELATIONS].sort()).toEqual(
       ["depends-on", "failed-approach", "previously-solved", "similar", "supersedes"],

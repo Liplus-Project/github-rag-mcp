@@ -236,10 +236,11 @@ export interface RelatedIssueRef {
 const RELATED_HEADING = /^ {0,3}##[ \t]+Related Issues[ \t]*#*[ \t]*$/i;
 const ANY_HEADING = /^ {0,3}#{1,6}([ \t]|$)/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-// `- <relation>: <owner/repo>#<n>` or `- <relation>: #<n>`. The target must be the
-// first thing after the colon; the trailing explanation is not read.
+// `- <relation>: <target>`, the target being `<owner/repo>#<n>`, `#<n>` or the issue's
+// or PR's GitHub URL (issue #395). It must be the first thing after the colon; the
+// trailing explanation, and whatever follows the number in a URL, is not read.
 const RELATED_LINE =
-  /^\s*[-*+][ \t]+([A-Za-z][A-Za-z-]*)[ \t]*:[ \t]*(?:([A-Za-z0-9-]+\/[A-Za-z0-9._-]+))?#(\d+)(?![\w])/;
+  /^\s*[-*+][ \t]+([A-Za-z][A-Za-z-]*)[ \t]*:[ \t]*(?:([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)?#|https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/(?:issues|pull)\/)(\d+)(?![\w])/;
 
 /**
  * Parse the `## Related Issues` section of an issue / PR body.
@@ -283,10 +284,10 @@ export function parseRelatedIssues(
     if (!m) continue;
     const relation = m[1].toLowerCase();
     if (!(RELATED_ISSUE_RELATIONS as readonly string[]).includes(relation)) continue;
-    const written = m[2];
+    const written = m[2] ?? m[3];
     const dstRepo =
       written === undefined || written.toLowerCase() === repo.toLowerCase() ? repo : written;
-    const dstNumber = Number(m[3]);
+    const dstNumber = Number(m[4]);
     if (!Number.isSafeInteger(dstNumber) || dstNumber <= 0) continue;
     if (dstRepo === repo && dstNumber === number) continue;
     out.push({
