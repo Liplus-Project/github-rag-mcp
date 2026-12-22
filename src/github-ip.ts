@@ -7,9 +7,12 @@
  * Falls back to hardcoded ranges if the API is unreachable.
  */
 
-// Hardcoded fallback — GitHub webhook IPs as of 2026-12.
+// Hardcoded fallback — the `hooks` ranges of https://api.github.com/meta, checked 2026-12-22.
 // Update periodically or rely on the live fetch.
 const FALLBACK_CIDRS = [
+  "9.234.98.160/28",
+  "9.234.98.176/28",
+  "9.234.106.48/28",
   "140.82.112.0/20",
   "185.199.108.0/22",
   "192.30.252.0/22",
