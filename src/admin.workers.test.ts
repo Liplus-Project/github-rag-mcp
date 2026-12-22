@@ -29,6 +29,7 @@ const ADMIN_PATHS = [
   "/admin/diff-watermark",
   "/admin/doc-sparse-stats",
   "/admin/purge-legacy-vectors",
+  "/admin/purge-repo",
   "/admin/reset-hashes",
 ];
 /** Takes `repo` as an optional filter: without it, it walks every repository. */

@@ -19,6 +19,7 @@
  *   POST /admin/diff-watermark?repo=owner/repo&since=ISO8601[&phase=forward|backfill] -- Rewind the commit-diff poller watermark (requires GITHUB_TOKEN header)
  *   POST /admin/backfill-fts-segments[?repo=owner/repo][&cursor=N][&limit=N] -- Re-segment one batch of natural-language FTS rows (requires GITHUB_TOKEN header)
  *   POST /admin/backfill-wiki?repo=owner/repo[&limit=N][&cursor=SLUG] -- Walk one batch of a repo's wiki without waiting for the :45 cron (requires GITHUB_TOKEN header)
+ *   POST /admin/purge-repo?repo=owner/repo[&dry_run=true][&limit=N] -- Remove everything indexed under a repository name no longer polled (requires GITHUB_TOKEN header)
  *   POST /admin/purge-legacy-vectors?repo=owner/repo[&dry_run=true][&surface=doc][&limit=N][&cursor=N] -- Delete pre-migration doc vectors the reap cannot name (requires GITHUB_TOKEN header)
  *   POST /admin/backfill-issue-state?repo=owner/repo[&dry_run=true][&limit=N][&cursor=N] -- Close indexed issue/PR rows GitHub no longer lists as open (requires GITHUB_TOKEN header)
  *   POST /admin/backfill-issue-index?repo=owner/repo[&dry_run=true][&limit=N][&cursor=N] -- Index the issue/PR numbers missing from search_docs (requires GITHUB_TOKEN header)
@@ -44,7 +45,7 @@ import {
 } from "./oauth.js";
 import { CLIENT_METADATA_PATH, handleClientMetadata } from "./client-metadata.js";
 import { CONSENT_PATH } from "./consent.js";
-import { handleScheduled, pollWiki } from "./poller.js";
+import { handleScheduled, parsePollRepos, pollWiki } from "./poller.js";
 import { RunBudget } from "./run-budget.js";
 import { handleWebhook } from "./webhook.js";
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
@@ -57,6 +58,7 @@ import {
   MAX_PURGE_LIMIT,
   purgeLegacyDocVectors,
 } from "./purge-legacy.js";
+import { DEFAULT_REPO_PURGE_LIMIT, MAX_REPO_PURGE_LIMIT, purgeRepo } from "./purge-repo.js";
 import {
   DEFAULT_ISSUE_STATE_LIMIT,
   MAX_ISSUE_STATE_LIMIT,
@@ -442,6 +444,42 @@ const innerHandler: ExportedHandler<Env> = {
         JSON.stringify({ repo, phase, watermarkKey: key, lastPolledAt }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
+    }
+
+    // -- Admin: remove everything indexed under a repository name no longer polled --
+    // POST /admin/purge-repo?repo=owner/repo[&dry_run=true][&limit=N]
+    // For the old name of a renamed repository (issue #377). Irreversible, so a name in
+    // POLL_REPOS is refused. Call repeatedly until `done` is true.
+    // Requires GITHUB_TOKEN header for authentication.
+    if (request.method === "POST" && url.pathname === "/admin/purge-repo") {
+      const authHeader = request.headers.get("GITHUB_TOKEN");
+      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const repo = url.searchParams.get("repo");
+      if (!repo) {
+        return new Response("missing repo query parameter", { status: 400 });
+      }
+      if (parsePollRepos(env).some((polled) => polled.toLowerCase() === repo.toLowerCase())) {
+        return new Response("repo is in POLL_REPOS; remove it there first", { status: 409 });
+      }
+
+      const rawDryRun = url.searchParams.get("dry_run") ?? "false";
+      if (rawDryRun !== "true" && rawDryRun !== "false") {
+        return new Response("dry_run must be true or false", { status: 400 });
+      }
+      const rawLimit = url.searchParams.get("limit");
+      const limit = rawLimit === null ? DEFAULT_REPO_PURGE_LIMIT : Number(rawLimit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_REPO_PURGE_LIMIT) {
+        return new Response(`limit must be an integer in 1..${MAX_REPO_PURGE_LIMIT}`, { status: 400 });
+      }
+
+      try {
+        return Response.json(await purgeRepo(repo, env, { dryRun: rawDryRun === "true", limit }));
+      } catch (err) {
+        return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+      }
     }
 
     // -- Admin: purge pre-migration doc vectors that no delete path can name --

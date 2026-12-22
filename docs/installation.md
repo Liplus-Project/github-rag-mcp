@@ -260,6 +260,18 @@ Authentication:
 
 It covers every type in the repository (issues / PRs, releases, comments, reviews, docs, Wiki, commit diffs) and re-embeds all of it. The full-text rows disappear at once, and later crons bring them back within their per-run caps. Commit diffs walk back at most 5 commits an hour, so a repository with a long history takes days. Meanwhile vector search keeps its existing rows.
 
+### When a repository is renamed
+
+The index is keyed by the repository name, so the new name is ingested from scratch.
+
+1. Change `POLL_REPOS` to the new name and deploy.
+2. Remove what the old name left. This cannot be undone, so check the counts with `dry_run=true` first. Repeat until the response has `done: true`.
+
+```text
+POST /admin/purge-repo?repo=owner/old-name&dry_run=true
+POST /admin/purge-repo?repo=owner/old-name
+```
+
 ## 10. Replay a commit-diff period (gap backfill)
 
 If commit diffs are missing for a period — an older poller version dropped them, or a commit keeps failing and holds the watermark — rewind the diff poller watermark. The next `:30` cron re-covers the period from `since`, walking it oldest-first without skipping.

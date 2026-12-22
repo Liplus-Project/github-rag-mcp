@@ -109,6 +109,26 @@ type DiffRow = {
   indexed_at: string;
 };
 
+/** Watermark rows one repository owns, over every surface. */
+const WATERMARK_KEYS: Array<(repo: string) => string> = [
+  (repo) => repo,
+  (repo) => `releases:${repo}`,
+  (repo) => `docs:${repo}`,
+  (repo) => `comments:${repo}`,
+  (repo) => `reviews:${repo}`,
+  (repo) => `review_comments:${repo}`,
+  (repo) => `diffs:${repo}`,
+  (repo) => `diffs_backfill:${repo}`,
+  (repo) => `wiki:${repo}`,
+  (repo) => `wiki-lap:${repo}`,
+];
+
+/** Every table keyed by repository, except `watermarks`. */
+const REPO_TABLES = [
+  "issues", "releases", "docs", "wiki_docs", "diffs",
+  "issue_comments", "pr_reviews", "pr_review_comments",
+];
+
 /** Row shape returned by SQLite for the watermarks table */
 type WatermarkRow = {
   [key: string]: SqlStorageValue;
@@ -1096,17 +1116,8 @@ export class IssueStore implements DurableObject {
     // reviews:{repo}, review_comments:{repo}), both diff phases (diffs:{repo},
     // diffs_backfill:{repo}), and the wiki cursor and lap (wiki:{repo}, wiki-lap:{repo}).
     const watermarksCursor = this.sql.exec(
-      `DELETE FROM watermarks WHERE repo IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      repo,
-      `releases:${repo}`,
-      `docs:${repo}`,
-      `comments:${repo}`,
-      `reviews:${repo}`,
-      `review_comments:${repo}`,
-      `diffs:${repo}`,
-      `diffs_backfill:${repo}`,
-      `wiki:${repo}`,
-      `wiki-lap:${repo}`,
+      `DELETE FROM watermarks WHERE repo IN (${WATERMARK_KEYS.map(() => "?").join(", ")})`,
+      ...WATERMARK_KEYS.map((key) => key(repo)),
     );
 
     return {
@@ -1151,14 +1162,27 @@ export class IssueStore implements DurableObject {
     );
   }
 
+  /**
+   * Remove every record and watermark of one repository name (issue #377), or only
+   * count them. The memory traces are the caller's history and stay.
+   */
+  purgeRepo(repo: string, dryRun: boolean): number {
+    const targets: Array<[string, string]> = [
+      ...REPO_TABLES.map((table): [string, string] => [table, repo]),
+      ...WATERMARK_KEYS.map((key): [string, string] => ["watermarks", key(repo)]),
+    ];
+    let records = 0;
+    for (const [table, key] of targets) {
+      records += Number(this.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE repo = ?`, key).one().n);
+      if (!dryRun) this.sql.exec(`DELETE FROM ${table} WHERE repo = ?`, key);
+    }
+    return records;
+  }
+
   /** Existence across the same structured surfaces used by scan, without filters. */
   repoHasScanRows(repo: string): boolean {
-    const tables = [
-      "issues", "releases", "docs", "wiki_docs", "diffs",
-      "issue_comments", "pr_reviews", "pr_review_comments",
-    ];
     // A failed table read throws; only a complete read can establish absence.
-    return tables.some((table) => this.sql.exec(
+    return REPO_TABLES.some((table) => this.sql.exec(
       `SELECT 1 FROM ${table} WHERE repo = ? LIMIT 1`, repo,
     ).toArray().length > 0);
   }
@@ -1344,6 +1368,13 @@ export class IssueStore implements DurableObject {
         if (!repo) return new Response("missing repo", { status: 400 });
         const summary = this.resetForReEmbed(repo);
         return Response.json({ repo, ...summary });
+      }
+
+      // POST /purge-repo?repo=...&dry_run=... — remove (or count) all records of a repo
+      if (request.method === "POST" && path === "/purge-repo") {
+        const repo = url.searchParams.get("repo");
+        if (!repo) return new Response("missing repo", { status: 400 });
+        return Response.json({ records: this.purgeRepo(repo, url.searchParams.get("dry_run") === "true") });
       }
 
       // GET /watermark?repo=... — get poll watermark
