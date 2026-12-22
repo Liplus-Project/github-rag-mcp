@@ -23,7 +23,7 @@ Worker 自身が GitHub を読む経路（cron、push webhook、管理 endpoint�
 - **R-1** — 鍵を登録すると、各経路が 1 回の token request で得たインストールトークンで読む。JWT が 10 分の上限内にある。
 - **R-2** — 鍵が無いとき、各経路が `GITHUB_TOKEN` で読み、token の request が出ない。
 - **R-3** — token を取得できないとき、各経路が何も読まない。`GITHUB_TOKEN` も鍵も無いとき、cron は止まる。App だけで cron が動く。
-- **R-4** — 失効の 5 分前まで同じ token が使われ、鍵や App を変えると取り直す。失敗の後は再び request が出る。
+- **R-4** — 失効の 5 分前まで同じ token が使われ、鍵や App を変えると取り直す。失敗の後は再び request が出る。どの経路でも、KV・D1・Vectorize・Durable Object・model に渡す値、ログ、戻り値に、token も JWT も鍵も現れない。GitHub の読み取りが失敗したときも同じ。
 - **R-5** — 読み取りのたびに token を取り直す状況でも、token の request が数えられる。キャッシュ済みの token は数えない。
 - **R-6** — Wiki の cron は使える App が無くても動き、token の request を出さない。`GITHUB_TOKEN` は管理認証と鍵の無い時の読み取りにだけ使われる。
 
@@ -34,7 +34,7 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-1** — `src/github-app-auth.test.ts` 「stays inside GitHub's 10-minute limit and tolerates clock skew」、「exchanges an App JWT for the installation's token」、「%s reads with the installation token from one token request」。
 - **R-2** — `src/github-app-auth.test.ts` 「returns GITHUB_TOKEN and makes no request」、「%s keeps reading with GITHUB_TOKEN while no key is registered」。
 - **R-3** — `src/github-app-auth.test.ts` 「%s reads nothing when the token cannot be obtained」、「cron runs on the App alone, and stops when no credential is configured」。
-- **R-4** — `src/github-app-auth.test.ts` 「reuses the token until five minutes before it expires」、「does not reuse a token across a changed key or App」、「asks again after a failure」。保存先に書かないことは未。
+- **R-4** — `src/github-app-auth.test.ts` 「reuses the token until five minutes before it expires」、「does not reuse a token across a changed key or App」、「asks again after a failure」、「%s puts the installation token in no store, log or answer」。
 - **R-5** — `src/run-budget.test.ts` 「counts the App token request, and not a cached token」、「counts token requests, even when every read renews the token」。
 - **R-6** — `src/github-app-auth.test.ts` 「wiki cron makes no token request and runs without a usable App」、「leave env.GITHUB_TOKEN to admin authentication and the fallback mode」。
 
