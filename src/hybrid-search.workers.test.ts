@@ -604,7 +604,7 @@ describe("live bodies with include_content (content-fetch R-7)", () => {
   });
 });
 
-describe("doc links (R-8)", () => {
+describe("doc and release links (R-8)", () => {
   it("encodes #, ?, % and a space in a doc's link and leaves doc_path as stored", async () => {
     const repo = "hybrid/doc-link";
     addDense(repo, "link-marked", { type: "doc", state: "active", docPath: "docs/a b/50%20#1?.md" }, 0.9);
@@ -613,6 +613,18 @@ describe("doc links (R-8)", () => {
     expect(response.results.map((r: any) => [r.doc_path, r.url])).toEqual([
       ["docs/a b/50%20#1?.md", `https://github.com/${repo}/blob/main/docs/a%20b/50%2520%231%3F.md`],
       ["docs/plain.md", `https://github.com/${repo}/blob/main/docs/plain.md`],
+    ]);
+  });
+
+  it("encodes # and % in a release's link, keeping the tag's /", async () => {
+    const repo = "hybrid/release-link";
+    const release: Row = { type: "release", state: "published" };
+    addDense(repo, "release-marked", release, 0.9, { tag_name: "rel/50%#1" });
+    addDense(repo, "release-plain", release, 0.8, { tag_name: "v1.0.0" });
+    const response = await search({ repo, query: "needle", rerank: false });
+    expect(response.results.map((r: any) => [r.tag_name, r.url])).toEqual([
+      ["rel/50%#1", `https://github.com/${repo}/releases/tag/rel/50%25%231`],
+      ["v1.0.0", `https://github.com/${repo}/releases/tag/v1.0.0`],
     ]);
   });
 });

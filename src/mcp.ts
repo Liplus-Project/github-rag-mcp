@@ -194,7 +194,7 @@ function resolveRow(p: RowPayload | undefined): ResolvedRow {
 /** Canonical GitHub URL for a resolved row, by type. */
 function buildResultUrl(r: ResolvedRow): string {
   if (r.type === "release" && r.tagName) {
-    return `https://github.com/${r.repo}/releases/tag/${r.tagName}`;
+    return `https://github.com/${r.repo}/releases/tag/${encodeRepoPath(r.tagName)}`;
   }
   if (r.type === "doc" && r.docPath) {
     return `https://github.com/${r.repo}/blob/main/${encodeRepoPath(r.docPath)}`;
@@ -308,9 +308,9 @@ export function buildGraphItem(
   const isItem = isIssueOrPull(type) && repo !== "" && number > 0;
   const url =
     type === "wiki_doc" && repo && path
-      ? `https://github.com/${repo}/wiki/${path}`
+      ? `https://github.com/${repo}/wiki/${encodeURIComponent(path)}`
       : type === "doc" && repo && path
-        ? `https://github.com/${repo}/blob/HEAD/${path}`
+        ? `https://github.com/${repo}/blob/HEAD/${encodeRepoPath(path)}`
         : isItem
           ? `https://github.com/${repo}/issues/${number}`
           : "";

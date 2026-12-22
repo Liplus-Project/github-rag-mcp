@@ -13,7 +13,7 @@
 - **R-5 再順位付けと集約** — 既定では絞り込み後の候補を cross-encoder で並べ直し（[再順位付け](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.ja.md)）、同じ実体の行を 1 件にまとめ（[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md)）、実体の数で `top_k` 件に切って返す。
 - **R-6 融合の切り替え** — `fusion` は `rrf`（省略時）、`dense_only`、`sparse_only`。入力 schema は既定値を宣言せず、省略と明示の `rrf` を区別できるようにする。
 - **R-7 literal クエリの案内** — `fusion` を省略し、前後の空白を除いたクエリが literal トークン 1 つ（`#` と ASCII 数字、ASCII 数字だけ、数字を 1 文字以上含む 7〜40 文字の 16 進）のとき、応答に `hint: { reason: "literal_query", suggest: { fusion: "sparse_only" }, message }` を付ける。`hint` 以外の応答は `fusion: "rrf"` を明示した呼び出しと同じにする。`fusion` を明示した呼び出し、自然文、スキャン、本文の取得には付けない。
-- **R-8 返す値** — 各結果は repository・種類・state・label・milestone・assignee・URL・融合 score・`vector_id` と、`dense_score`・`sparse_score`・`dense_rank`・`sparse_rank`・`rerank_score` を持つ。応答の上位には `fusion`、`dense_candidates`、`sparse_candidates`、`rerank_requested`、`rerank_applied`、`filters_unmatched` を持つ。文書の URL はパスの各部分を符号化し、`#`・`?`・`%`・空白を含むパスでもその文書を指す。`doc_path` は元のパスのまま返す。
+- **R-8 返す値** — 各結果は repository・種類・state・label・milestone・assignee・URL・融合 score・`vector_id` と、`dense_score`・`sparse_score`・`dense_rank`・`sparse_rank`・`rerank_score` を持つ。応答の上位には `fusion`、`dense_candidates`、`sparse_candidates`、`rerank_requested`、`rerank_applied`、`filters_unmatched` を持つ。文書の URL はパスの各部分を符号化し、`#`・`?`・`%`・空白を含むパスでもその文書を指す。`doc_path` は元のパスのまま返す。release の URL も tag を同じように符号化し、tag の `/` は区切りのまま残す。
 - **R-9 絞り込みの不成立** — `repo` はフルスラッグ（`owner/repo`）の完全一致。候補が 0 件のときだけ存在確認を行い、指定した repository に索引済みの行が 1 件も無ければ `filters_unmatched` に `repo` を、repository はあるがその中に `path_prefix` に当たる文書が無ければ `path_prefix` を載せる。`filters_unmatched` は常に存在し、`[]` は不一致が確認されなかったことを表す。確認自体が失敗したときは何も載せない。
 - **R-10 文書の path prefix** — `path_prefix` は `type: "doc"` のときだけ使える。repository からの相対 directory で、末尾が `/`、先頭 `/`・バックスラッシュ・NUL・空の segment・`.` / `..` を含まず、UTF-8 で 64 バイト以内。満たさない値は拒否する。前方一致は、その prefix で始まる path だけを含み、隣の directory を含まない。
 
@@ -31,7 +31,7 @@
 - **R-5** — `top_k: 10` に対して、まとめた後の実体が最大 10 件返る。
 - **R-6** — `sparse_only` で dense が引かれず、`dense_only` で sparse が引かれない。
 - **R-7** — `#251`、`2bf5ed5` のようなクエリに省略時だけ `hint` が付き、件数・順位・score は明示 `rrf` と同じ。`defaced` のような 16 進の英字だけの語、複数トークン、前後に語が付いたトークンには付かない。
-- **R-8** — 結果ごとに `vector_id` と debug 用の score・順位があり、rerank を使わないときは `rerank_score` が null。`#`・`?`・`%`・空白を含むパスの文書の URL は符号化され、`doc_path` は元のまま。ふつうの英数字のパスの URL は変わらない。
+- **R-8** — 結果ごとに `vector_id` と debug 用の score・順位があり、rerank を使わないときは `rerank_score` が null。`#`・`?`・`%`・空白を含むパスの文書の URL は符号化され、`doc_path` は元のまま。ふつうの英数字のパスの URL は変わらない。`#`・`%`・`/` を含む tag の release の URL は、`/` を残して符号化される。
 - **R-9** — 存在しない repository、短い repository 名には `filters_unmatched: ["repo"]` が付く。存在する repository での本当の 0 件では `[]`。候補があるときは確認の読み取りが起きない。repository が不一致のときは `path_prefix` を責めない。
   - 失敗時: 確認の読み取りが失敗したときは `[]` で、不一致を主張しない。
 - **R-10** — `docs/` は通り、`docs`・`/docs/`・`docs/../x/` は拒否され、`type` が `doc` 以外では使えない。64 バイトの判定は JavaScript の文字数ではなく UTF-8 バイト数。`docs/` の範囲に `docs-old/` が入らない。
@@ -47,7 +47,7 @@ CI テストはルートの `npm test` と `mcp-server/` の `npm test` で実�
 - **R-5** — [再順位付け](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.ja.md)、[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md) のテスト。
 - **R-6** — `mcp-server/test/search-tool-schema.test.js` 「fusion guidance names sparse_only for exact strings and the literal-query hint」（説明文）。`src/hybrid-search.workers.test.ts` の fusion switch 群（「queries both sides and joins them when fusion is omitted」、同じく「… is rrf」、「does not query the sparse side under dense_only」、「does not embed the query or query the dense side under sparse_only」）。
 - **R-7** — `src/literal-query.test.ts` の isLiteralQuery 群と literalQueryHint 群。`src/literal-query.workers.test.ts` 「adds the hint to a default call and leaves the response otherwise equal to explicit rrf」、「gives no hint to an explicit fusion, a natural-language query, scan mode or fetch mode」。
-- **R-8** — `src/mcp-stateless-contract.test.ts` 「publishes the full search schema over the modern wire」。URL の符号化は `src/hybrid-search.workers.test.ts` 「encodes #, ?, % and a space in a doc's link and leaves doc_path as stored」。
+- **R-8** — `src/mcp-stateless-contract.test.ts` 「publishes the full search schema over the modern wire」。URL の符号化は `src/hybrid-search.workers.test.ts` 「encodes #, ?, % and a space in a doc's link and leaves doc_path as stored」。release の URL は同じファイルの 「encodes # and % in a release's link, keeping the tag's /」。
 - **R-9** — `src/fts.test.ts` の detectUnmatchedFilters 群（「flags repo when the filter value selects no indexed row」ほか 6 件）。`src/fts.workers.test.ts` 「separates an unmatched repo filter from a genuine zero-hit search」、「matches the full slug exactly (no prefix or suffix match)」、「checks the prefix inside the selected repository」。`mcp-server/test/search-tool-schema.test.js` 「repo description states the full-slug exact match and the unmatched-filter signal」。
 - **R-10** — `src/path-prefix.test.ts` 全件。`mcp-server/test/search-tool-schema.test.js` 「path_prefix is exposed as a doc-only directory filter」。
 

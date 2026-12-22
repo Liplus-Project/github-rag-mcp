@@ -267,7 +267,7 @@ export async function runScan(
       labels: [],
       milestone: "",
       assignees: [],
-      url: `https://github.com/${r.repo}/releases/tag/${r.tagName}`,
+      url: `https://github.com/${r.repo}/releases/tag/${encodeRepoPath(r.tagName)}`,
       updated_at: r.publishedAt,
       created_at: r.createdAt,
       tag_name: r.tagName,
