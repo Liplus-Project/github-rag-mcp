@@ -503,20 +503,24 @@ describe("scan mode: entity folding (#374)", () => {
    * the paths in UTF-8 bytes, in UTF-16 units and in a locale.
    */
   const PATHS = ["B.ts", "_.ts", "a.ts", "\uFF5E.ts", "\u{1F600}.ts"];
-  function seedTied(s: IssueStore, expected: Set<string>) {
+  function seedTied(s: IssueStore, expected: Set<string>, topK: number) {
+    // Just over what one read takes (min(top_k * 5, 100)): a small top_k walks many pages.
+    const count = Math.min(topK * 5, 100) + 15;
     const time = "2026-09-01T02:00:00Z";
     for (const repo of [REPO, "o/other"]) {
-      for (let i = 1; i <= 130; i++) {
+      for (let i = 1; i <= count; i++) {
         // Every third comment folds into issue 1, the others are entities of their own.
         s.upsertIssueComment({ ...comment(i, i % 3 === 0 ? 1 : 1000 + i, time), repo });
         expected.add(fullId({ type: "issue_comment", repo, number: 0, comment_id: i }));
       }
     }
-    for (let i = 1; i <= 115; i++) {
+    for (let i = 1; i <= count; i++) {
       s.upsertPRReview(review(i, 2000 + i, time));
-      s.upsertDiff(diff(time, "one-commit", `src/${i}.ts`));
+      // Enough of each kind of path that a page ends among them at any top_k.
+      const path = `${PATHS[i % PATHS.length]}/${i}`;
+      s.upsertDiff(diff(time, "one-commit", path));
       expected.add(fullId({ type: "pr_review", repo: REPO, number: 0, review_id: i }));
-      expected.add(fullId({ type: "diff", repo: REPO, number: 0, commit_sha: "one-commit", file_path: `src/${i}.ts` }));
+      expected.add(fullId({ type: "diff", repo: REPO, number: 0, commit_sha: "one-commit", file_path: path }));
     }
     for (const n of [9, 10, 100]) {
       s.upsertIssue(issue(n, time));
@@ -540,7 +544,7 @@ describe("scan mode: entity folding (#374)", () => {
 
   it.each([2, 7, 20])("reaches every row when more rows than a page share one time on several surfaces (top_k %i, #380)", async (topK) => {
     const expected = new Set<string>();
-    const store = await storeWith(`scan-tied-${topK}`, (s) => seedTied(s, expected));
+    const store = await storeWith(`scan-tied-${topK}`, (s) => seedTied(s, expected, topK));
     const { seen, pages } = await walk(store, topK, { ...base, repo: undefined }, fullId);
     expect(pages.length).toBeGreaterThan(5);
     expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
