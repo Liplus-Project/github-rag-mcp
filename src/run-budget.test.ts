@@ -505,19 +505,35 @@ describe("cron dispatch by expression", () => {
   });
 
   it.each(["5 * * * *", "0 0 * * *", "*/15 * * * *", ""])(
-    "reads and writes nothing on the unknown expression '%s', and logs it",
+    "requests and writes nothing on the unknown expression '%s', and logs it",
     async (cron) => {
       const p = makePlatform(world);
       const { used, reached, tokenRequests } = await p.run(cron, 0);
 
       expect(reached).toEqual([]);
-      // The GitHub App token request is the only request let through here.
-      expect(used).toEqual({ external: tokenRequests, internal: 0, d1: 0 });
+      expect(tokenRequests).toBe(0);
+      expect(used).toEqual({ external: 0, internal: 0, d1: 0 });
       expect(vi.mocked(console.warn).mock.calls.map(String)).toEqual([
         expect.stringContaining(`"${cron}"`),
       ]);
     },
   );
+
+  it.each([
+    ["POLL_REPOS is empty", { GITHUB_TOKEN: "t" }],
+    ["no GitHub credential is set", { POLL_REPOS: "acme/r0" }],
+  ])("logs only the unknown expression when %s", async (_name, env) => {
+    await handleScheduled(
+      { cron: "5 * * * *", scheduledTime: 0 } as ScheduledController,
+      env as unknown as Env,
+      {} as ExecutionContext,
+    );
+
+    expect(vi.mocked(console.warn).mock.calls.map(String)).toEqual([
+      expect.stringContaining('"5 * * * *"'),
+    ]);
+    expect(console.error).not.toHaveBeenCalled();
+  });
 
   it("is scheduled on exactly the four expressions it handles", () => {
     const crons = /^crons = (\[.*\])/m.exec(wranglerToml)![1];

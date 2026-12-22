@@ -3533,6 +3533,51 @@ export async function runWikiSurfaces(
   );
 }
 
+/** What one invocation hands to its cron's surfaces. `env` and `storeStub` are
+ *  `budget`'s metered ones. */
+interface CronRun {
+  repos: readonly string[];
+  tick: number;
+  env: Env;
+  storeStub: DurableObjectStub;
+  budget: RunBudget;
+}
+
+/** The surfaces of each cron expression. An expression is known exactly when it has
+ *  an entry here. */
+const CRON_DISPATCH: ReadonlyMap<string, (run: CronRun) => Promise<void>> = new Map([
+  [
+    LIGHT_CRON,
+    ({ repos, tick, env, storeStub, budget }: CronRun) =>
+      walkRepos(repos, tick, budget, LIST_COST, async (repo) => {
+        await runSurface("issues", repo, budget, () => pollRepo(repo, env, storeStub, budget));
+        await runSurface("releases", repo, budget, () =>
+          pollReleases(repo, env, storeStub, budget),
+        );
+        await runSurface("docs", repo, budget, () => pollDocs(repo, env, storeStub, budget));
+      }),
+  ],
+  [
+    COMMENTS_CRON,
+    ({ repos, tick, env, storeStub, budget }: CronRun) =>
+      walkRepos(repos, tick, budget, COMMENT_FETCH_COST, (repo) =>
+        runSurface("comments", repo, budget, () => pollComments(repo, env, storeStub, budget)),
+      ),
+  ],
+  [
+    DIFFS_CRON,
+    ({ repos, tick, env, storeStub, budget }: CronRun) =>
+      walkRepos(repos, tick, budget, LIST_COST, (repo) =>
+        runSurface("diffs", repo, budget, () => pollDiffs(repo, env, storeStub, budget)),
+      ),
+  ],
+  [
+    WIKI_CRON,
+    ({ repos, tick, env, storeStub, budget }: CronRun) =>
+      runWikiSurfaces(repos, env, storeStub, tick, budget),
+  ],
+]);
+
 /**
  * Main scheduled handler — dispatched by cron expression so each invocation
  * gets its own Cloudflare Workers subrequest budget, held in one `RunBudget`.
@@ -3547,9 +3592,9 @@ export async function runWikiSurfaces(
  * Splitting heavy surfaces one-per-cron leaves each invocation with a fresh
  * budget for its single surface across all repos.
  *
- * Unrecognised cron expressions fall through to a no-op log so adding a
- * future cron line in `wrangler.toml` does not silently re-introduce the
- * "every surface in one invocation" pattern.
+ * Unrecognised cron expressions are logged and end the run before anything else
+ * is checked or requested, so adding a future cron line in `wrangler.toml` does
+ * not silently re-introduce the "every surface in one invocation" pattern.
  */
 export async function handleScheduled(
   controller: ScheduledController,
@@ -3561,6 +3606,14 @@ export async function handleScheduled(
     controller.cron,
     new Date(controller.scheduledTime).toISOString(),
   );
+
+  const dispatch = CRON_DISPATCH.get(controller.cron);
+  if (!dispatch) {
+    console.warn(
+      `[poller] Unknown cron expression "${controller.cron}" — no dispatch configured`,
+    );
+    return;
+  }
 
   const repos = parsePollRepos(env);
 
@@ -3595,39 +3648,6 @@ export async function handleScheduled(
   const storeId = env.ISSUE_STORE.idFromName("global");
   const storeStub = budget.meterStore(env.ISSUE_STORE.get(storeId));
   const metered = budget.meter(env);
-  const tick = controller.scheduledTime;
 
-  if (controller.cron === LIGHT_CRON) {
-    await walkRepos(repos, tick, budget, LIST_COST, async (repo) => {
-      await runSurface("issues", repo, budget, () => pollRepo(repo, metered, storeStub, budget));
-      await runSurface("releases", repo, budget, () =>
-        pollReleases(repo, metered, storeStub, budget),
-      );
-      await runSurface("docs", repo, budget, () => pollDocs(repo, metered, storeStub, budget));
-    });
-    return;
-  }
-
-  if (controller.cron === COMMENTS_CRON) {
-    await walkRepos(repos, tick, budget, COMMENT_FETCH_COST, (repo) =>
-      runSurface("comments", repo, budget, () => pollComments(repo, metered, storeStub, budget)),
-    );
-    return;
-  }
-
-  if (controller.cron === DIFFS_CRON) {
-    await walkRepos(repos, tick, budget, LIST_COST, (repo) =>
-      runSurface("diffs", repo, budget, () => pollDiffs(repo, metered, storeStub, budget)),
-    );
-    return;
-  }
-
-  if (controller.cron === WIKI_CRON) {
-    await runWikiSurfaces(repos, metered, storeStub, tick, budget);
-    return;
-  }
-
-  console.warn(
-    `[poller] Unknown cron expression "${controller.cron}" — no dispatch configured`,
-  );
+  await dispatch({ repos, tick: controller.scheduledTime, env: metered, storeStub, budget });
 }
