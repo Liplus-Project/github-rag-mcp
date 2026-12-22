@@ -27,7 +27,7 @@ API も webhook も持たない GitHub Wiki のページを索引し、どれほ
 
 ## 合格条件
 
-- **R-1** — Wiki の無い repository では何も取得しない。枯渇による失敗の後、Wiki ありの repository の状態が消されない。
+- **R-1** — 最初の request が `.wiki.git` の問い合わせで、200 ならページの取り込みへ進む。Wiki の無い repository では何も取得せず、索引済みの行も cursor も変えない。枯渇による失敗の後、Wiki ありの repository の状態が消されない。
 - **R-2** — `_` で始まる UI リンクに取得を使わず、`Home` が索引される。slug が 1 文字失ったページも表示テキスト由来の名前で索引される。
 - **R-3** — 全ページが 2 つ目の候補を要する場合でも、取得回数が予算を超えない。
 - **R-4** — 本文が同じページは埋め込みが起きない。
@@ -35,16 +35,16 @@ API も webhook も持たない GitHub Wiki のページを索引し、どれほ
 - **R-6** — 予算が先頭ページの候補数より小さいとき、cursor が進む。候補がすべて 404 なら失敗が 1 回記録される。2 ページ目以降は予算を超えない。
 - **R-7** — 予算より多いページを持つ Wiki で、pass を重ねると周回が完了し、`done` が返る。周回の完了は保存した開始位置で決まり、開始位置の手前まで届かない pass は `wrapped: false` を返す。明示した cursor で新しい周回が始まる。
 - **R-8** — ストアに無く索引だけに残ったページも消える。Vectorize の削除が例外になっても D1 の行は消える。列挙が読めなかった run では何も消えない。
-- **R-9** — 短い列挙から落ちた実在ページは消えず、同じ run で本当に消えたページは消える。見送りが並んでも、その後ろの消えたページに到達する。実在確認の結果が決まらないときは消えない。
+- **R-9** — 短い列挙から落ちた実在ページは消えず、同じ run で本当に消えたページは消える。見送りが並んでも、その後ろの消えたページに到達する。実在確認の結果が決まらないときは消えない。候補がちょうど半数の run で警告が出て、半数未満では出ない。どちらでも削除は同じように進む。
 - **R-10** — 6 repository の本番相当の run で、どの repository にも失敗が記録されない。賄えない repository は先送りされ、後の run で先頭になる。枯渇の報告で run 全体が止まり、試行中のページで cursor が留まる。
 - **R-11** — 枯渇で取得できなかったページは `inconclusive` で、`failed` に数えない。すべて 404 を観測したページは `failed` に数える。
-- **R-12** — 未（管理 endpoint の動作）。
+- **R-12** — `limit` の既定は 20 で、1 と 40 はその回数で止まる。範囲外と整数でない値は、何も取得せずに 400。続きから歩く cursor は cron と互いに引き継がれ、`cursor` を指定するとその次から、空なら先頭から歩く。呼び出しを重ねると全ページが索引され、`done` が `true` になる。埋め込みの起きる pass は、run 全体の予算（R-10）で `limit` より手前で止まることがある。
 
 ## 確認方法
 
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — 未。
+- **R-1** — `src/poller-wiki.test.ts` 「asks the wiki's git endpoint first, and goes on to the pages when it answers 200」、「requests nothing more and removes nothing when the repository has no wiki」、「does not read subrequest exhaustion on the probe as a repository without a wiki」。
 - **R-2** — `src/poller-wiki.test.ts` 「never spends a fetch on GitHub's underscore UI links」、「indexes Home even though _pages omits it」、「indexes a page whose slug lost a character to routing」。
 - **R-3** — `src/poller-wiki.test.ts` 「holds the fetch budget even when every page needs a second candidate」。
 - **R-4** — `src/poller-wiki.test.ts` 「skips a page whose content hash is unchanged」。
@@ -52,10 +52,10 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 - **R-6** — `src/poller-wiki.test.ts` 「advances the cursor when the budget is smaller than the first page's candidate list」、「records the failure once the whole candidate list has 404ed」、「holds the budget for every page after the first」。
 - **R-7** — `src/poller-wiki.test.ts` 「completes a lap across passes when pages exceed the fetch budget」、「keeps the lap anchor across passes and re-anchors once the lap closes」、「does not report a lap the cron already walked most of」、「opens a fresh lap when an explicit cursor overrides the stored one」。
 - **R-8** — `src/poller-wiki.test.ts` 「reaps a page that survives in the index but not in the store」、「still reaps a store-only orphan」、「tears down the D1 rows even when the Vectorize delete throws」、「keeps the store record when the FTS5 delete fails, and retries it next run」、「reaps nothing when the page index could not be read」。`src/pipeline/embed-doc.test.ts` 「reports a wiki page as failed and leaves its store record alone」。
-- **R-9** — `src/poller-wiki.test.ts` 「caps reaps per run and defers the rest」、「withholds the reap for a page the short enumeration dropped」、「reaps the genuinely deleted page in the same run it withholds a live one」、「withholds the reap when the existence probe cannot conclude」、「keeps the probe off the walk's fetch budget and bounds its cost」、「reaps a deleted page sitting behind a run of withheld candidates」、「caps the probes per run and defers the candidates it never reached」。半数警告は未。
+- **R-9** — `src/poller-wiki.test.ts` 「caps reaps per run and defers the rest」、「withholds the reap for a page the short enumeration dropped」、「reaps the genuinely deleted page in the same run it withholds a live one」、「withholds the reap when the existence probe cannot conclude」、「keeps the probe off the walk's fetch budget and bounds its cost」、「reaps a deleted page sitting behind a run of withheld candidates」、「caps the probes per run and defers the candidates it never reached」。「warns only, and still reaps, when the candidates are %s of the indexed pages」。
 - **R-10** — `src/poller-wiki.test.ts` 「leaves no repo of the production six-repo run recording a failure」、「defers repos it cannot fund instead of walking them into exhaustion」、「brings a deferred repo to the head of the order on a later tick」、「stops before the limit on the steady-state run that threw in production」、「stops the whole run when the invocation reports subrequest exhaustion」、「holds the cursor on the page the wall interrupted」、「keeps an ordinary network error on the per-page axis」、「classifies the exhaustion message and nothing else」。
 - **R-11** — `src/poller-wiki.test.ts` 「records an unobserved probe miss as inconclusive, not as a failure」、「still reports an observed all-404 miss as a failure」。
-- **R-12** — 未。運用ではレスポンスの `done` と cursor で観測できる。
+- **R-12** — `src/wiki-admin.workers.test.ts` 全件。運用ではレスポンスの `done` と cursor で観測できる。
 
 ## 実現
 

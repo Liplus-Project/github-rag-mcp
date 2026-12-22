@@ -27,7 +27,7 @@ Index GitHub Wiki pages, which have neither an API nor webhooks; reach every pag
 
 ## Pass conditions
 
-- **R-1** — A repository without a Wiki fetches nothing. After an exhaustion failure, the state of a repository with a Wiki is not cleared.
+- **R-1** — The first request asks the `.wiki.git` endpoint, and a 200 leads on to the pages. A repository without a Wiki fetches nothing more, and its indexed rows and cursor stay. After an exhaustion failure, the state of a repository with a Wiki is not cleared.
 - **R-2** — No fetch is spent on `_`-prefixed UI links, and `Home` is indexed. A page whose slug lost a character is indexed under its display-text name.
 - **R-3** — Even when every page needs its second candidate, fetches stay within the budget.
 - **R-4** — A page with an unchanged body is not re-embedded.
@@ -35,16 +35,16 @@ Index GitHub Wiki pages, which have neither an API nor webhooks; reach every pag
 - **R-6** — When the budget is smaller than the first page's candidate list, the cursor still advances. When every candidate is 404, one failure is recorded. From the second page on, the budget is not exceeded.
 - **R-7** — In a Wiki with more pages than the budget, successive passes complete a lap and `done` is returned. Lap completion is decided by the saved lap start, so a pass that does not reach the page before it returns `wrapped: false`. An explicit cursor opens a new lap.
 - **R-8** — A page left only in the index, not in the store, is removed. When the Vectorize delete throws, the D1 rows are still removed. A run whose listing could not be read removes nothing.
-- **R-9** — A live page dropped from a short listing is not removed, while a genuinely deleted page is removed in the same run. A deleted page behind a run of withheld candidates is still reached. When the probe cannot conclude, nothing is removed.
+- **R-9** — A live page dropped from a short listing is not removed, while a genuinely deleted page is removed in the same run. A deleted page behind a run of withheld candidates is still reached. When the probe cannot conclude, nothing is removed. The warning appears in a run whose candidates are exactly half and not below half, and deletion proceeds the same either way.
 - **R-10** — In a production-like six-repository run, no repository records a failure. A repository that cannot be funded is deferred and leads on a later run. An exhaustion report stops the whole run, and the cursor stays on the interrupted page.
 - **R-11** — A page that could not be fetched because of exhaustion counts as `inconclusive`, not `failed`. A page with all-404 observed counts as `failed`.
-- **R-12** — None (admin endpoint behaviour).
+- **R-12** — `limit` defaults to 20, and 1 and 40 stop at that count. Values out of range or not an integer answer 400 without a request. The cursor carries over between this endpoint and the cron in both directions; a given `cursor` starts after it, and an empty one at the head. Repeated calls index every page and end with `done: true`. A pass that embeds may stop before `limit`, on the run-wide budget (R-10).
 
 ## Verification
 
 CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
-- **R-1** — None.
+- **R-1** — `src/poller-wiki.test.ts` "asks the wiki's git endpoint first, and goes on to the pages when it answers 200", "requests nothing more and removes nothing when the repository has no wiki", "does not read subrequest exhaustion on the probe as a repository without a wiki".
 - **R-2** — `src/poller-wiki.test.ts` "never spends a fetch on GitHub's underscore UI links", "indexes Home even though _pages omits it", "indexes a page whose slug lost a character to routing".
 - **R-3** — `src/poller-wiki.test.ts` "holds the fetch budget even when every page needs a second candidate".
 - **R-4** — `src/poller-wiki.test.ts` "skips a page whose content hash is unchanged".
@@ -52,10 +52,10 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`).
 - **R-6** — `src/poller-wiki.test.ts` "advances the cursor when the budget is smaller than the first page's candidate list", "records the failure once the whole candidate list has 404ed", "holds the budget for every page after the first".
 - **R-7** — `src/poller-wiki.test.ts` "completes a lap across passes when pages exceed the fetch budget", "keeps the lap anchor across passes and re-anchors once the lap closes", "does not report a lap the cron already walked most of", "opens a fresh lap when an explicit cursor overrides the stored one".
 - **R-8** — `src/poller-wiki.test.ts` "reaps a page that survives in the index but not in the store", "still reaps a store-only orphan", "tears down the D1 rows even when the Vectorize delete throws", "keeps the store record when the FTS5 delete fails, and retries it next run", "reaps nothing when the page index could not be read". `src/pipeline/embed-doc.test.ts` "reports a wiki page as failed and leaves its store record alone".
-- **R-9** — `src/poller-wiki.test.ts` "caps reaps per run and defers the rest", "withholds the reap for a page the short enumeration dropped", "reaps the genuinely deleted page in the same run it withholds a live one", "withholds the reap when the existence probe cannot conclude", "keeps the probe off the walk's fetch budget and bounds its cost", "reaps a deleted page sitting behind a run of withheld candidates", "caps the probes per run and defers the candidates it never reached". Half-count warning: none.
+- **R-9** — `src/poller-wiki.test.ts` "caps reaps per run and defers the rest", "withholds the reap for a page the short enumeration dropped", "reaps the genuinely deleted page in the same run it withholds a live one", "withholds the reap when the existence probe cannot conclude", "keeps the probe off the walk's fetch budget and bounds its cost", "reaps a deleted page sitting behind a run of withheld candidates", "caps the probes per run and defers the candidates it never reached". "warns only, and still reaps, when the candidates are %s of the indexed pages".
 - **R-10** — `src/poller-wiki.test.ts` "leaves no repo of the production six-repo run recording a failure", "defers repos it cannot fund instead of walking them into exhaustion", "brings a deferred repo to the head of the order on a later tick", "stops before the limit on the steady-state run that threw in production", "stops the whole run when the invocation reports subrequest exhaustion", "holds the cursor on the page the wall interrupted", "keeps an ordinary network error on the per-page axis", "classifies the exhaustion message and nothing else".
 - **R-11** — `src/poller-wiki.test.ts` "records an unobserved probe miss as inconclusive, not as a failure", "still reports an observed all-404 miss as a failure".
-- **R-12** — None. In operation, observable through the response's `done` and cursor.
+- **R-12** — `src/wiki-admin.workers.test.ts`, every test. In operation, observable through the response's `done` and cursor.
 
 ## Implementation
 

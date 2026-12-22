@@ -26,13 +26,13 @@
 
 - **R-1** — 8000 文字を超える本文が 8000 文字で切られ、null の本文が空として扱われる。diff の入力に file path が、コメントの入力に投稿者名が入る。
 - **R-2** — 本文 hash の式が固定され、title と本文の境目を変えると hash が変わる。索引済みの diff を再び処理しても埋め込みが起きない。
-- **R-3** — 文書・Wiki の FTS5 書き込みが失敗したとき、その項目が失敗として報告され、構造化ストアの記録が変わらない。FTS5 行が入った後で記録が書かれる。
+- **R-3** — 文書・Wiki の FTS5 書き込みが失敗したとき、その項目が失敗として報告され、構造化ストアの記録が変わらない。FTS5 行が入った後で記録が書かれる。issue / PR / release / コメント（review を含む）では、FTS5 の書き込みが失敗しても vector が残り、項目は埋め込み済みとして記録される。
 - **R-4** — state だけの変更で dense・sparse の両方が書かれ、基準が進む。どちらかの書き込みが失敗すると基準が進まず、次の配信で再び書かれる。vector の無い項目でも sparse 側の state が変わり、基準が進む。
   - 失敗時: 何も変わっていない配信では、どちらの書き込みも起きずに基準だけが進む。
 - **R-5** — 通常の commit は 1 回の呼び出しで済み、どの batch も費用が 60000 以下で、全入力がちょうど 1 回ずつ順序どおりに送られる。本番で拒否された batch の形（18 file・16 file の日本語・44 file）が複数の batch に分かれる。1 batch が拒否されても他の batch の file は索引される。
 - **R-6** — 埋め込みに失敗した項目が次の run で再び処理される（[定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) R-6、R-7、R-11）。
 - **R-7** — 同じ入力の ID が一致し、非常に長い入力でも 64 バイト以下で、空白を含む部品の連結が衝突しない。
-- **R-8** — 未（メタデータの割り当て）。
+- **R-8** — 種類ごとに、vector が要求の項目を持つ。label は並べ替えた先頭 4 つが `label_0`〜`label_3` に、全部が CSV に入り、余った欄は空になる。メタデータだけの更新でも同じ項目が書かれる。導入手順（日英）が、絞り込みに使う項目のメタデータ索引をすべて作る。
 
 ## 確認方法
 
@@ -40,12 +40,12 @@ CI テストはルートの `npm test` で実行する（`.github/workflows/ci.y
 
 - **R-1** — `src/pipeline/hash.test.ts` 「prepareEmbeddingInput joins title/body and passes short input through」、「prepareEmbeddingInput treats null body as empty」、「prepareEmbeddingInput truncates to MAX_EMBEDDING_INPUT_CHARS」、「prepareDiffEmbeddingInput inlines the file path and truncates」、「prepareCommentEmbeddingInput prefixes the author and truncates」。
 - **R-2** — `src/pipeline/hash.test.ts` 「computeBodyHash pins the formula sha256(title + '\\n\\n' + body) as hex」、「computeBodyHash keeps the title/body boundary (no field-merge collision)」。`src/pipeline/embed-diff.test.ts` 「reports a fully-indexed commit as done rather than re-embedding it」。
-- **R-3** — `src/pipeline/embed-doc.test.ts` 「reports a doc as failed and leaves its store record alone」、「reports a wiki page as failed and leaves its store record alone」、「writes the store record once the FTS5 row is in」。`src/fts.test.ts` 「routes diff to the trigram (code) tokenizer and everything else to nat」。issue 系の FTS5 失敗時の扱いは未。
+- **R-3** — `src/pipeline/embed-doc.test.ts` 「reports a doc as failed and leaves its store record alone」、「reports a wiki page as failed and leaves its store record alone」、「writes the store record once the FTS5 row is in」。`src/fts.test.ts` 「routes diff to the trigram (code) tokenizer and everything else to nat」。`src/pipeline/index-metadata.test.ts` 「keeps the %s's vector and records it as embedded」。
 - **R-4** — `src/pipeline/embed-issue.test.ts` 「writes both the dense and the sparse side, then advances the baseline」、「skips both mirrors and still advances the baseline when nothing changed」、「holds the IssueStore baseline when the sparse write fails」、「holds the IssueStore baseline when the dense write fails」、「retries on the next delivery because the baseline is still stale」、「still writes the sparse state and advances the baseline」。
 - **R-5** — `src/pipeline/embedding.test.ts` の planEmbeddingBatches 群と WORKERS_AI_BATCH_CONTEXT_LIMIT 群。`src/pipeline/embed-diff.test.ts` 「still sends an ordinary commit as one call」、「splits a commit of large patches that a file count would have kept in one call」、「splits the 18-file commit shape that an estimated budget let through」、「splits the 16-file Japanese commit that a character budget let through」、「clears the 44-file commit the watermark has been held on」、「keeps each embed call paired with its own slice of files」、「loses only the failing batch when one embed call is rejected」、「skips files with no patch and reports them separately」。
 - **R-6** — [定期取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.ja.md) R-6、R-7、R-11 のテスト。
 - **R-7** — `src/pipeline/vector-id.test.ts` 全件（「is deterministic — same inputs produce the same ID」ほか）。
-- **R-8** — 未。
+- **R-8** — `src/pipeline/index-metadata.test.ts` の「dense metadata」群と「the metadata indexes the setup creates」群。本番の Vectorize に索引が実際にあることは運用で確かめる（`wrangler vectorize list-metadata-index`）。
 
 ## 実現
 

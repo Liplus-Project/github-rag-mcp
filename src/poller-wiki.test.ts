@@ -379,6 +379,45 @@ describe("poller: pollWiki page coverage", () => {
   });
 });
 
+describe("poller: pollWiki wiki detection", () => {
+  const PROBE = `https://github.com/${REPO}.wiki.git/info/refs?service=git-upload-pack`;
+  const seeded = () =>
+    makeWikiStore([{ repo: REPO, pageName: "kept", extension: "md", contentHash: "h", updatedAt: "" }], "kept");
+
+  it("asks the wiki's git endpoint first, and goes on to the pages when it answers 200", async () => {
+    stubWiki({ listed: [{ slug: "a" }], files: { a: "a", Home: "h" } });
+    const summary = await pollWiki(REPO, makeWikiEnv().env, makeWikiStore().stub);
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toBe(PROBE);
+    expect(summary).toMatchObject({ enumerated: true, embedded: 2 });
+  });
+
+  it("requests nothing more and removes nothing when the repository has no wiki", async () => {
+    const fetchMock = vi.fn(async (_url: string | URL) => new Response("Not Found", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const store = seeded();
+    const { env, vectorDeletes } = makeWikiEnv(["kept"]);
+
+    const summary = await pollWiki(REPO, env, store.stub);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([PROBE]);
+    expect(summary).toMatchObject({ enumerated: false, pages: 0, fetches: 0, embedded: 0, removed: 0 });
+    expect([vectorDeletes, store.deletes, deleteFtsRowMock.mock.calls]).toEqual([[], [], []]);
+    expect(store.cursor()).toBe("kept");
+  });
+
+  it("does not read subrequest exhaustion on the probe as a repository without a wiki", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("Too many subrequests."); }));
+    const store = seeded();
+    const { env, vectorDeletes } = makeWikiEnv(["kept"]);
+
+    await expect(pollWiki(REPO, env, store.stub)).rejects.toThrow("Too many subrequests");
+
+    expect([vectorDeletes, store.deletes]).toEqual([[], []]);
+    expect([...store.records.keys()]).toEqual(["kept"]);
+    expect(store.cursor()).toBe("kept");
+  });
+});
+
 describe("poller: pollWiki lap completion", () => {
   /** 7 listed pages + the unlisted `Home` = 8, sorted `Home, p0..p6`. */
   const lapWiki = (): FakeWiki => {
@@ -819,6 +858,29 @@ describe("poller: pollWiki orphan reap", () => {
     expect(summary.removed).toBe(0);
     // Deferred = candidates this run never reached, not "past the delete cap".
     expect(summary.orphansDeferred).toBe(5);
+  });
+
+  it.each([
+    ["half", 2, true],
+    ["less than half", 1, false],
+  ])("warns only, and still reaps, when the candidates are %s of the indexed pages", async (_label, gone, warns) => {
+    // Four indexed pages, `gone` of them deleted from the wiki.
+    const live = ["Home", "a", "b", "c"].slice(0, 4 - gone);
+    const deleted = ["x", "y"].slice(0, gone);
+    stubWiki({
+      listed: live.filter((slug) => slug !== "Home").map((slug) => ({ slug, title: slug })),
+      files: Object.fromEntries(live.map((slug) => [slug, slug])),
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = makeWikiStore();
+
+    const summary = await pollWiki(REPO, makeWikiEnv([...live, ...deleted]).env, store.stub);
+
+    const warned = warn.mock.calls.some(([line]) => String(line).includes(`reap set is ${gone}/4`));
+    warn.mockRestore();
+    expect(warned).toBe(warns);
+    expect(store.deletes).toEqual(deleted);
+    expect(summary.removed).toBe(gone);
   });
 
   it("reaps nothing when the page index could not be read", async () => {

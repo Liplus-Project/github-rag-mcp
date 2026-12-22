@@ -36,7 +36,7 @@
 - **R-1** — 版を書き込む段が `cd.yml` に無い。tag と tarball の中の版が違えば R-5 のワークフローは何も公開しない。
 - **R-2** — 複数の版の tag で 4 ファイルの対象 field がそろい、対象外の field が変わらない。同じ tag での再実行は何も書かない。
 - **R-3** — 不正な tag と各種の壊れた入力で、どのファイルも変わらずに失敗する。CI の `--check` は、コミットの版と違う tag では書かずに失敗する。
-- **R-4** — `cd.yml` に長期の npm token が無く、`id-token: write` を持つ。実際の OIDC での公開は未（許可された release での公開で観測する）。
+- **R-4** — `cd.yml` に長期の npm token が無く、`id-token: write` を持つ。実際の OIDC での公開は運用（許可された release での公開で観測する）。
 - **R-5** — 今の候補の結果のコメントが CI の artifact と一致するとき、下書き・添付・npm・公開の順に進み、リリースには CI の二つのファイルが付き、npm には同じ tarball が載り、tag はそのコミットを指す。コメントが無い、`acceptance` の issue に無い、member 以外が書いた、今の候補と違う、run が無い、artifact が無いか期限切れ、ファイルが足りないか余る、名前・SHA-256・版が合わない、tag が既にある、npm に違う中身の同じ版がある、npm の公開に失敗した、のどれでも、リリースは公開されず、作った下書きは残らない。ワークフローにビルドの段は無く、コミットと SHA-256 を入力に取らない。
 - **R-6** — 合格した候補の結果のコメントに `commit:`・`mcpb:`・`npm:`・`verdict: passed` の行が一つずつある。
 
@@ -47,9 +47,9 @@ CI テストは `node --test scripts/sync-release-version.test.mjs` と `node --
 - **R-1** — `scripts/release-verified.test.mjs`「release-packaging R-5: cd.yml is started by hand, builds nothing and runs the verified release script」（`sync-release-version` を走らせない）、「release-packaging R-5: the artifact files are matched by name, SHA-256 and packed version」。
 - **R-2** — `scripts/sync-release-version.test.mjs`「synchronizes ${tag}, preserves unrelated metadata and replays without writes」。
 - **R-3** — `scripts/sync-release-version.test.mjs`「rejects invalid release tags before writing metadata」、「rejects ${fault} before modifying any metadata」、「CI command resolves the default directory and checks the committed version without writing」。
-- **R-4** — `scripts/release-verified.test.mjs`「release-packaging R-5: cd.yml is started by hand, builds nothing and runs the verified release script」、「release-packaging R-4: a SemVer pre-release tag is refused before anything is created or published」。OIDC での実際の公開は未。運用では `cd.yml` の実行ログと npm registry の版で観測できる。
-- **R-5** — `scripts/release-verified.test.mjs` の「release-packaging R-5:」で始まる各テスト（一致したときの順番、pre-release、npm への再公開の扱い、各失敗で公開も npm への公開もせず下書きを消すこと、下書きの後始末、CI の `package` job の形）。本物の GitHub と npm の上で公開されることは未（リリースを作らないと走らない。最初のリリースで確かめる）。
-- **R-6** — `scripts/release-verified.test.mjs`「release-packaging R-6: the record format is commit, mcpb, npm and verdict lines」、「release-packaging R-5 / R-6: the record, the issue and the candidate are checked before anything is made」（行が欠ける・二つある・判定が `passed` でない・候補が違う、で失敗する）。各リリースの `acceptance` issue がこの形で書かれていることは未（issue の記録であり、テストから読まない）。
+- **R-4** — `scripts/release-verified.test.mjs`「release-packaging R-5: cd.yml is started by hand, builds nothing and runs the verified release script」、「release-packaging R-4: a SemVer pre-release tag is refused before anything is created or published」。OIDC での実際の公開は、リリースを出さないと走らないので運用。`cd.yml` の実行ログと npm registry の版で観測できる。
+- **R-5** — `scripts/release-verified.test.mjs` の「release-packaging R-5:」で始まる各テスト（一致したときの順番、pre-release、npm への再公開の扱い、各失敗で公開も npm への公開もせず下書きを消すこと、下書きの後始末、CI の `package` job の形）。本物の GitHub と npm の上で公開されることは運用（リリースを作らないと走らない。最初のリリースで確かめる）。
+- **R-6** — `scripts/release-verified.test.mjs`「release-packaging R-6: the record format is commit, mcpb, npm and verdict lines」、「release-packaging R-5 / R-6: the record, the issue and the candidate are checked before anything is made」（行が欠ける・二つある・判定が `passed` でない・候補が違う、で失敗する）。各リリースの `acceptance` issue がこの形で書かれていることは運用（issue の記録であり、テストから読まない。形が違えば R-5 のワークフローが止まる）。
 
 ## 実現
 
