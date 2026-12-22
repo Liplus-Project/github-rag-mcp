@@ -102,10 +102,32 @@ describe("GitHub webhook sender check", () => {
 
   it("falls back to the built-in ranges when GitHub's are unavailable", async () => {
     const check = await checker(null);
-    for (const ip of ["140.82.112.1", "2a0a:a440::1", "2a0a:a447:ffff::1", "2606:50c0::1", "2606:50c0:ffff::1"]) {
+    for (const ip of [
+      "9.234.98.160",
+      "9.234.98.175",
+      "9.234.98.176",
+      "9.234.98.191",
+      "9.234.106.48",
+      "9.234.106.63",
+      "140.82.112.1",
+      "2a0a:a440::1",
+      "2a0a:a447:ffff::1",
+      "2606:50c0::1",
+      "2606:50c0:ffff::1",
+    ]) {
       expect(await check(ip), ip).toBe(true);
     }
-    for (const ip of ["192.0.2.10", "2a0a:a43f::1", "2a0a:a448::1", "2606:50bf::1", "2606:50c1::1"]) {
+    for (const ip of [
+      "9.234.98.159",
+      "9.234.98.192",
+      "9.234.106.47",
+      "9.234.106.64",
+      "192.0.2.10",
+      "2a0a:a43f::1",
+      "2a0a:a448::1",
+      "2606:50bf::1",
+      "2606:50c1::1",
+    ]) {
       expect(await check(ip), ip).toBe(false);
     }
   });
