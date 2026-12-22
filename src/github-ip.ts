@@ -7,13 +7,15 @@
  * Falls back to hardcoded ranges if the API is unreachable.
  */
 
-// Hardcoded fallback — GitHub webhook IPs as of 2026-03.
+// Hardcoded fallback — GitHub webhook IPs as of 2026-12.
 // Update periodically or rely on the live fetch.
 const FALLBACK_CIDRS = [
   "140.82.112.0/20",
   "185.199.108.0/22",
   "192.30.252.0/22",
   "143.55.64.0/20",
+  "2a0a:a440::/29",
+  "2606:50c0::/32",
 ];
 
 const CACHE_KEY = "https://api.github.com/meta#hooks";
@@ -22,49 +24,74 @@ const CACHE_TTL_SECONDS = 3600; // 1 hour
 /** In-memory cache for the current isolate lifetime */
 let memCache: { cidrs: string[]; expiresAt: number } | null = null;
 
-/**
- * Parse an IPv4 CIDR and return [networkInt, maskInt].
- * Returns null for IPv6 or invalid input.
- */
-function parseIPv4CIDR(cidr: string): [number, number] | null {
-  const match = cidr.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/);
-  if (!match) return null;
-  const ip = match[1];
-  const prefix = parseInt(match[2], 10);
-  if (prefix < 0 || prefix > 32) return null;
-
-  const parts = ip.split(".").map(Number);
-  if (parts.some((p) => p < 0 || p > 255)) return null;
-
-  const ipInt = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
-  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
-  return [ipInt >>> 0, mask];
+/** An address as a number, with the width of its family: 32 for IPv4, 128 for IPv6. */
+interface Address {
+  bits: 32 | 128;
+  value: bigint;
 }
 
-/** Parse an IPv4 address to a 32-bit unsigned integer. Returns null for IPv6. */
-function parseIPv4(ip: string): number | null {
-  const parts = ip.split(".");
+/** Parse a dotted-decimal IPv4 address. Returns null when it is not one. */
+function parseIPv4(text: string): bigint | null {
+  const parts = text.split(".");
   if (parts.length !== 4) return null;
-  const nums = parts.map(Number);
-  if (nums.some((n) => isNaN(n) || n < 0 || n > 255)) return null;
-  return ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+  let value = 0n;
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255) return null;
+    value = (value << 8n) | BigInt(part);
+  }
+  return value;
 }
 
-/** Check if an IPv4 address matches any of the given CIDRs. */
-function ipMatchesCIDRs(ip: string, cidrs: string[]): boolean {
-  const ipInt = parseIPv4(ip);
-  if (ipInt === null) {
-    // IPv6 — allow through (GitHub rarely sends webhooks via IPv6)
-    return true;
+/** Parse an IPv6 address, compressed or not. Returns null when it is not one. */
+function parseIPv6(text: string): bigint | null {
+  // A dotted-decimal tail (`::ffff:192.0.2.1`) stands for the last two groups.
+  const tailStart = text.lastIndexOf(":") + 1;
+  if (text.includes(".")) {
+    const tail = parseIPv4(text.slice(tailStart));
+    if (tail === null) return null;
+    text = `${text.slice(0, tailStart)}${(tail >> 16n).toString(16)}:${(tail & 0xffffn).toString(16)}`;
   }
 
-  for (const cidr of cidrs) {
-    const parsed = parseIPv4CIDR(cidr);
-    if (!parsed) continue; // skip IPv6 CIDRs
-    const [network, mask] = parsed;
-    if ((ipInt & mask) === (network & mask)) return true;
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const [head, rest] = halves.map((half) => (half === "" ? [] : half.split(":")));
+  let groups = head;
+  if (rest) {
+    const omitted = 8 - head.length - rest.length;
+    if (omitted < 1) return null;
+    groups = [...head, ...Array<string>(omitted).fill("0"), ...rest];
   }
-  return false;
+  if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/i.test(group))) return null;
+  return groups.reduce((value, group) => (value << 16n) | BigInt(`0x${group}`), 0n);
+}
+
+/**
+ * Parse an IPv4 or IPv6 address. An IPv4-mapped IPv6 address (`::ffff:0:0/96`) is
+ * returned as the IPv4 address it carries. Returns null when the text is neither.
+ */
+function parseAddress(text: string): Address | null {
+  const v4 = parseIPv4(text);
+  if (v4 !== null) return { bits: 32, value: v4 };
+  const v6 = parseIPv6(text);
+  if (v6 === null) return null;
+  if (v6 >> 32n === 0xffffn) return { bits: 32, value: v6 & 0xffffffffn };
+  return { bits: 128, value: v6 };
+}
+
+/** Check if an address falls in a CIDR of its own family. An unreadable CIDR matches nothing. */
+function inCIDR(address: Address, cidr: string): boolean {
+  const [base, prefix, ...extra] = cidr.split("/");
+  const network = parseAddress(base);
+  if (!network || network.bits !== address.bits) return false;
+  if (extra.length > 0 || !/^\d{1,3}$/.test(prefix ?? "") || Number(prefix) > network.bits) return false;
+  const hostBits = BigInt(network.bits - Number(prefix));
+  return address.value >> hostBits === network.value >> hostBits;
+}
+
+/** Check if an IP address matches any of the given CIDRs. An unreadable address matches none. */
+function ipMatchesCIDRs(ip: string, cidrs: string[]): boolean {
+  const address = parseAddress(ip);
+  return address !== null && cidrs.some((cidr) => inCIDR(address, cidr));
 }
 
 /**
@@ -137,8 +164,9 @@ async function getGitHubHookCIDRs(): Promise<string[]> {
 export async function isGitHubWebhookIP(request: Request): Promise<boolean> {
   const clientIP = request.headers.get("CF-Connecting-IP");
 
-  // In local dev (wrangler dev), CF-Connecting-IP may be absent — allow through
-  if (!clientIP) return true;
+  // Cloudflare sets the header on every request it proxies; only local dev
+  // (wrangler dev) lacks it — allow through
+  if (clientIP === null) return true;
 
   const cidrs = await getGitHubHookCIDRs();
   return ipMatchesCIDRs(clientIP, cidrs);

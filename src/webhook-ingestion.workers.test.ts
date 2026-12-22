@@ -21,8 +21,8 @@ import {
 const SECRET = "synthetic-webhook-secret";
 const T0 = "2026-01-01T00:00:00Z";
 const T1 = "2026-01-02T00:00:00Z";
-/** What api.github.com/meta answers here: a documentation range, absent from the built-in fallback list. */
-const HOOK_CIDR = "192.0.2.0/25";
+/** What api.github.com/meta answers here: documentation ranges, absent from the built-in fallback list. */
+const HOOK_CIDRS = ["192.0.2.0/25", "2001:db8:a:8000::/49"];
 const GITHUB_IP = "192.0.2.10";
 
 type Json = Record<string, unknown>;
@@ -51,7 +51,7 @@ beforeEach(() => {
   commitDetails = {};
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url === "https://api.github.com/meta") return Response.json({ hooks: [HOOK_CIDR] });
+    if (url === "https://api.github.com/meta") return Response.json({ hooks: HOOK_CIDRS });
     githubReads.push(url);
     const base = `https://api.github.com/repos/${repo}/`;
     if (url.startsWith(`${base}commits/`)) {
@@ -125,7 +125,8 @@ async function sign(body: string, secret = SECRET): Promise<string> {
 }
 
 interface DeliveryOptions {
-  ip?: string;
+  /** `null` sends no CF-Connecting-IP header. */
+  ip?: string | null;
   /** `null` sends no signature header. */
   signature?: string | null;
   env?: Json;
@@ -133,7 +134,8 @@ interface DeliveryOptions {
 
 async function deliver(event: string, payload: Json, options: DeliveryOptions = {}): Promise<Response> {
   const body = JSON.stringify({ repository: { full_name: repo, default_branch: "main" }, ...payload });
-  const headers = new Headers({ "X-GitHub-Event": event, "CF-Connecting-IP": options.ip ?? GITHUB_IP });
+  const headers = new Headers({ "X-GitHub-Event": event });
+  if (options.ip !== null) headers.set("CF-Connecting-IP", options.ip ?? GITHUB_IP);
   const signature = options.signature === undefined ? await sign(body) : options.signature;
   if (signature !== null) headers.set("X-Hub-Signature-256", signature);
   const ctx = createExecutionContext();
@@ -182,16 +184,37 @@ async function expectNothingWritten() {
 
 describe("webhook ingestion R-1: request verification", () => {
   it("answers 403 and writes nothing when the sender is outside GitHub's hook ranges", async () => {
-    // 192.0.2.128 is the first address past the /25.
-    for (const ip of ["192.0.2.128", "198.51.100.10"]) {
+    // Just past the /25, then the addresses next to either end of the /49.
+    const outside = [
+      "192.0.2.128", "198.51.100.10", "::ffff:192.0.2.128",
+      "2001:db8:a:7fff:ffff:ffff:ffff:ffff", "2001:db8:b::", "2001:db8::1",
+    ];
+    for (const ip of outside) {
       expect((await deliver("issues", { action: "opened", issue: issue() }, { ip })).status, ip).toBe(403);
     }
     await expectNothingWritten();
   });
 
-  it("indexes the same delivery from inside GitHub's hook ranges", async () => {
-    // 192.0.2.127 is the last address of the /25.
-    expect((await deliver("issues", { action: "opened", issue: issue() }, { ip: "192.0.2.127" })).status).toBe(202);
+  // The last address of the /25, bare and IPv4-mapped, then both ends of the /49.
+  it.each([
+    "192.0.2.127", "::ffff:192.0.2.127", "2001:db8:a:8000::", "2001:DB8:A:FFFF:FFFF:FFFF:FFFF:FFFF",
+  ])("indexes the same delivery from inside GitHub's hook ranges (%s)", async (ip) => {
+    expect((await deliver("issues", { action: "opened", issue: issue() }, { ip })).status).toBe(202);
+    expect(await search("aardvark")).toEqual([await vectorId(repo, 1)]);
+  });
+
+  it("answers 403 and writes nothing when the sender address is unreadable", async () => {
+    for (const ip of ["", "unknown", "192.0.2", "2001:db8:a:8000"]) {
+      expect((await deliver("issues", { action: "opened", issue: issue() }, { ip })).status, ip).toBe(403);
+    }
+    await expectNothingWritten();
+  });
+
+  it("indexes a delivery without CF-Connecting-IP, still requiring the signature", async () => {
+    const payload = { action: "opened", issue: issue() };
+    expect((await deliver("issues", payload, { ip: null, signature: null })).status).toBe(401);
+    await expectNothingWritten();
+    expect((await deliver("issues", payload, { ip: null })).status).toBe(202);
     expect(await search("aardvark")).toEqual([await vectorId(repo, 1)]);
   });
 
