@@ -552,6 +552,104 @@ describe("poller: pollDiffs forward watermark / retry boundary", () => {
   });
 });
 
+describe("poller: pollDiffs forward window halving", () => {
+  const START = Date.parse("2026-07-01T00:00:00.000Z");
+  const MINUTE = 60_000;
+  const iso = (minutes: number): string => new Date(START + minutes * MINUTE).toISOString();
+
+  /** `n` commits evenly spread strictly inside `(from, to)`, in minutes after START. */
+  const spread = (prefix: string, n: number, from: number, to: number): FakeCommit[] =>
+    Array.from({ length: n }, (_, i) =>
+      commit(`${prefix}${i}`, iso(from + ((to - from) * (i + 1)) / (n + 1))),
+    );
+
+  /** Poll at `minutes` after START, from a watermark at START, with the backfill
+   *  finished so that every list call is the forward phase's. */
+  function setup(minutes: number, commits: FakeCommit[]) {
+    vi.useFakeTimers({ toFake: ["Date"], now: START + minutes * MINUTE });
+    const store = makeStore(
+      { [FORWARD_KEY]: iso(0), [BACKFILL_KEY]: iso(0) },
+      { [BACKFILL_KEY]: "done:c0" },
+    );
+    return { ...store, ...stubCommitList(commits) };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("halves the window on a page of 100 commits, and not on one of 99", async () => {
+    const short = setup(480, spread("c", 99, 0, 480));
+    await pollDiffs(REPO, env, short.stub);
+    expect(short.listQueries).toEqual([{ since: iso(0), until: iso(480), per_page: 100 }]);
+
+    const full = setup(480, spread("c", 100, 0, 480));
+    await pollDiffs(REPO, env, full.stub);
+    expect(full.listQueries).toEqual([
+      { since: iso(0), until: iso(480), per_page: 100 },
+      { since: iso(0), until: iso(240), per_page: 100 },
+    ]);
+  });
+
+  it("ingests the narrowed window and moves the watermark to its end, not past it", async () => {
+    // Three commits in the first hour, then 100 in the second: 8h, 4h and 2h are full.
+    const commits = [...spread("old", 3, 0, 60), ...spread("new", 100, 60, 120)];
+    const { stub, watermarks, listQueries } = setup(480, commits);
+
+    await pollDiffs(REPO, env, stub);
+
+    expect(listQueries.map((q) => q.until)).toEqual([iso(480), iso(240), iso(120), iso(60)]);
+    expect(attemptedShas()).toEqual(["old0", "old1", "old2"]);
+    expect(watermarks.get(FORWARD_KEY)).toBe(iso(60));
+
+    // The commits the first page could not show are reached by the later runs.
+    for (let run = 0; run < 40 && watermarks.get(FORWARD_KEY) !== iso(480); run++) {
+      await pollDiffs(REPO, env, stub);
+    }
+    expect(watermarks.get(FORWARD_KEY)).toBe(iso(480));
+    expect(new Set(attemptedShas())).toEqual(new Set(commits.map((c) => c.sha)));
+  });
+
+  // 256 minutes halve to 1 minute on the eighth halving.
+  it("still ingests a window that fits on the eighth halving", async () => {
+    const { stub, watermarks, listQueries } = setup(256, [
+      ...spread("old", 3, 0, 1),
+      ...spread("new", 100, 1, 2),
+    ]);
+
+    await pollDiffs(REPO, env, stub);
+
+    expect(listQueries).toHaveLength(9);
+    expect(attemptedShas()).toEqual(["old0", "old1", "old2"]);
+    expect(watermarks.get(FORWARD_KEY)).toBe(iso(1));
+  });
+
+  it("holds the watermark and logs when eight halvings are not enough", async () => {
+    // A ninth halving, to 30 seconds, would fit.
+    const { stub, watermarks, listQueries } = setup(256, [
+      ...spread("old", 3, 0, 0.5),
+      ...spread("new", 100, 0.5, 1),
+    ]);
+
+    await pollDiffs(REPO, env, stub);
+
+    expect(listQueries.map((q) => q.until)).toEqual(
+      [256, 128, 64, 32, 16, 8, 4, 2, 1].map(iso),
+    );
+    expect(attemptedShas()).toEqual([]);
+    expect(watermarks.get(FORWARD_KEY)).toBe(iso(0));
+    const errors = vi.mocked(console.error).mock.calls.map(String);
+    expect(errors).toEqual([expect.stringContaining(`watermark held at ${iso(0)}`)]);
+    expect(errors[0]).toContain(REPO);
+  });
+});
+
 describe("poller: diffFileBudgetPerPhase", () => {
   /** Internal subrequests the per-phase caps add up to at a given repo count: every
    *  phase of every repo fills its file budget, and each file costs 3 plus the phase's
