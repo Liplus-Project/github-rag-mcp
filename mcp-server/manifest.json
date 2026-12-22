@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "github-rag-mcp",
   "display_name": "GitHub RAG MCP",
-  "version": "0.1.0",
+  "version": "0.12.10",
   "description": "Hybrid semantic search across GitHub issues, PRs, releases, docs, GitHub Wiki pages, commit diffs, and review threads via Cloudflare Worker + Vectorize.",
   "long_description": "GitHub RAG MCP is a memory-DB surface over GitHub project state: issues, PRs, releases, repository docs, GitHub Wiki pages, commit diffs, issue/PR top-level comments, PR reviews, and PR inline review comments are indexed into Cloudflare Vectorize (BGE-M3 dense) + D1 FTS5 (BM25 sparse) and fused via RRF + cross-encoder rerank. A single consolidated tool (search) handles hybrid semantic search, time-ordered activity scan, and inline doc / wiki content fetch, selected via its query / sort / include_content axes. Counterpart to github-webhook-mcp (push-based notifications) — together they give AI a complete view of GitHub project state.\nPrivate retrieval traces, selected/validated/used source records, decaying activation, and confirmed-only graph feedback with receipt-based correction/rollback. Learning is opt-in via use_memory and preserves keyword ranks.",
   "author": {
