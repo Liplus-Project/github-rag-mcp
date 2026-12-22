@@ -670,22 +670,46 @@ describe("scan rows (activity-scan R-1, content-fetch R-6)", () => {
     expect({ vectorQueries, sparse: sparseQueries(), aiCalls }).toEqual({ vectorQueries: 0, sparse: 0, aiCalls: [] });
   });
 
-  it("returns folded rows and next_until in the response, and records the folded rows as sources (#374)", async () => {
+  it("returns folded rows and next_cursor in the response, and records the folded rows as sources (#374)", async () => {
     await runInDurableObject(env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global")), (s: IssueStore) => {
       s.upsertIssueComment({ repo, author: "alice", bodyHash: "h", commentId: 937401, number: 1, updatedAt: "2026-11-01T06:00:00Z", createdAt: nov(1) });
     });
     const window = { repo, since: nov(1), until: "2026-11-02T06:00:00Z" };
     const first = await search({ ...window, top_k: 1 });
-    expect(first).toMatchObject({ count: 1, truncated: true, next_until: nov(2) });
+    expect(first).toMatchObject({ count: 1, truncated: true, next_cursor: expect.any(String) });
+    expect(first).not.toHaveProperty("next_until");
+    expect(first).not.toHaveProperty("incomplete");
     expect(first.results[0].number).toBe(2);
 
-    const last = await search({ ...window, top_k: 1, until: first.next_until });
-    expect(last).toMatchObject({ count: 1, truncated: false, next_until: null });
+    const last = await search({ ...window, top_k: 1, cursor: first.next_cursor });
+    expect(last).toMatchObject({ count: 1, truncated: false, next_cursor: null });
     expect(last.results[0]).toMatchObject({ type: "issue_comment", comment_id: 937401 });
     expect(last.results[0].same_entity).toMatchObject({ count: 2, others: [{ type: "issue", number: 1, updated_at: nov(1) }] });
     const [other] = last.results[0].same_entity.others;
     expect(other.source_id).toMatch(/^s:/);
     expect(other).not.toHaveProperty("vector_id");
     expect(other).not.toHaveProperty("score");
+  });
+
+  it("rejects a cursor it cannot read or cannot apply (#380)", async () => {
+    const window = { repo, since: nov(1), until: nov(10), top_k: 1 };
+    const { next_cursor: cursor } = await search(window);
+    const unreadable = "cursor is not a next_cursor value of a scan response";
+    const combined = "cursor cannot be combined with query or vector_ids";
+    for (const [args, message] of [
+      [{ cursor: "" }, unreadable],
+      [{ cursor: nov(2) }, unreadable],
+      [{ cursor: cursor.slice(0, -8) }, unreadable],
+      [{ cursor, query: "needle" }, combined],
+      [{ cursor, vector_ids: ["any"] }, combined],
+      [{ cursor, sort: "created_desc" }, "cursor cannot be used with sort=created_desc"],
+    ] as const) {
+      const response = await callSearch({ ...window, ...args });
+      expect([response.isError, response.content[0].text]).toEqual([true, message]);
+    }
+    // The same cursor is good where it applies, a blank query included.
+    for (const args of [{}, { query: " " }, { vector_ids: [] }, { sort: "updated_desc" }]) {
+      expect((await search({ ...window, cursor, ...args })).results[0].type).toBe("pr_review");
+    }
   });
 });

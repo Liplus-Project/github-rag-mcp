@@ -226,6 +226,7 @@ describe('synthetic in-process MCP lifecycle with real DO/D1', () => {
     await stub.fetch(new Request('http://store/upsert', { method:'POST', body:JSON.stringify({ repo, number:1, type:'issue', state:'open', title:'synthetic', labels:[], milestone:'', assignees:[], bodyHash:'synthetic', createdAt:timestamp, updatedAt:timestamp }) }));
     const c = await client(9107, false, true);
     const result = (await c.call('search', { repo, since:'2025-01-01', until:'2027-01-01' })).payload;
+    expect(result).toMatchObject({ incomplete: true, next_cursor: null });
     expect(result.results).toHaveLength(1); expect(result.memory_unavailable).toBe(true); expect(result.feedback_available).toBe(false); expect(result.trace_id).toBeUndefined();
     expect((await c.call('memory_history', {})).payload.data.traces).toEqual([]);
     await c.reset();

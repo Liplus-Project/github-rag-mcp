@@ -11,6 +11,11 @@
  * cap selects the newest rows first, and the filter then drops every one of
  * them, so a window holding thousands of rows still read as zero (issue #194).
  *
+ * Under "updated_desc" all rows of a window have one total order: time
+ * descending, then surface, then primary key. A page ends at a position in that
+ * order and the next one starts right after it, so rows sharing a time are never
+ * skipped (issue #380). The store orders each surface the same way.
+ *
  * Lives outside `mcp.ts` so the aggregation can be exercised against a real
  * IssueStore in tests without standing up the MCP agent.
  */
@@ -27,6 +32,119 @@ import type {
 } from "./types.js";
 import { entityFields, entityKey, groupByEntity, type EntityFields } from "./aggregate.js";
 import { encodeRepoPath } from "./github-path.js";
+import type { RecentAfter, RowKey } from "./store.js";
+
+/**
+ * The surfaces a scan reads, in the order they are read and in which rows of
+ * one time are placed. `key` holds the types of the surface's primary key.
+ */
+const SURFACES = [
+  { path: "recent", key: ["string", "number"] },
+  { path: "recent-releases", key: ["string", "string"] },
+  { path: "recent-docs", key: ["string", "string"] },
+  { path: "recent-wiki-docs", key: ["string", "string"] },
+  { path: "recent-diffs", key: ["string", "string", "string"] },
+  { path: "recent-comments", key: ["string", "number"] },
+  { path: "recent-reviews", key: ["string", "number"] },
+  { path: "recent-review-comments", key: ["string", "number"] },
+] as const;
+type SurfacePath = (typeof SURFACES)[number]["path"];
+
+/** One row's place in the scan order; `surface` is an index into SURFACES. */
+interface Position {
+  time: string;
+  surface: number;
+  key: RowKey;
+}
+
+/** Where a page starts: after `position`, in the window whose floor is `since`. */
+export interface ScanCursor {
+  since: string;
+  position: Position;
+}
+
+/**
+ * Compare text in UTF-8 byte order, which is SQLite's. JavaScript's own `<`
+ * compares UTF-16 units and puts surrogate pairs before U+E000..U+FFFF.
+ */
+function compareText(a: string, b: string): number {
+  const length = Math.min(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(i);
+    if (x === y) continue;
+    const xPair = x >= 0xd800 && x <= 0xdfff;
+    const yPair = y >= 0xd800 && y <= 0xdfff;
+    return xPair === yPair ? x - y : xPair ? 1 : -1;
+  }
+  return a.length - b.length;
+}
+
+/** Scan order: newest time first, then surface, then key ascending. */
+function comparePositions(a: Position, b: Position): number {
+  const order = compareText(b.time, a.time) || a.surface - b.surface;
+  if (order !== 0) return order;
+  for (let i = 0; i < a.key.length; i++) {
+    const x = a.key[i];
+    const y = b.key[i];
+    const part =
+      typeof x === "number" && typeof y === "number" ? x - y : compareText(String(x), String(y));
+    if (part !== 0) return part;
+  }
+  return 0;
+}
+
+const CURSOR_VERSION = 1;
+
+function encodeScanCursor({ since, position }: ScanCursor): string {
+  const { time, surface, key } = position;
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([CURSOR_VERSION, since, time, SURFACES[surface].path, key]),
+  );
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Read a cursor `encodeScanCursor` wrote; null when the text is not one. */
+export function decodeScanCursor(text: string): ScanCursor | null {
+  let value: unknown;
+  try {
+    const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length !== 5 || value[0] !== CURSOR_VERSION) return null;
+  const [, since, time, path, key] = value as unknown[];
+  const surface = SURFACES.findIndex((s) => s.path === path);
+  if (typeof since !== "string" || typeof time !== "string" || surface < 0) return null;
+  const types = SURFACES[surface].key;
+  if (!Array.isArray(key) || key.length !== types.length) return null;
+  if (!types.every((type, i) => (type === "number" ? Number.isSafeInteger(key[i]) : typeof key[i] === "string"))) return null;
+  return { since, position: { time, surface, key: key as RowKey } };
+}
+
+/** The part of a surface that lies after `position` in the scan order. */
+function readAfter(position: Position, surface: number): RecentAfter {
+  if (surface === position.surface) return { time: position.time, tied: position.key };
+  return { time: position.time, tied: surface > position.surface ? "all" : "none" };
+}
+
+/**
+ * Write a window bound the way the store can compare it as text: UTC with
+ * milliseconds. Stored times are `…:50Z` or `…:50.364Z`, and `.` sorts before
+ * `Z`, so `…:50.000Z` stands before every row of its second while `…:50Z` stands
+ * after them. A value that is no date, or lies outside four-digit years, is
+ * passed on as it is.
+ */
+function windowBound(value: string): string {
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return value;
+  const iso = new Date(time).toISOString();
+  return /^\d{4}-/.test(iso) ? iso : value;
+}
 
 /** Result types scan mode can emit; `all` is the union filter value. */
 export type ScanType =
@@ -115,14 +233,19 @@ export interface ScanParams {
   sort: "relevance" | "updated_desc" | "created_desc";
   since?: string;
   until?: string;
+  /** Start after this position. Only valid with an order other than "created_desc". */
+  cursor?: ScanCursor;
 }
 
 export interface ScanOutcome {
   filtersUnmatched: string[];
-  incomplete?: boolean;
+  /** True when a surface could not be read; its rows may be missing from the page. */
+  incomplete: boolean;
   rows: ScanResult[];
-  /** Window floor actually applied (the caller's `since`, or the default). */
+  /** Window floor actually applied (the caller's `since`, the cursor's, or the default). */
   since: string;
+  /** Window ceiling actually applied, or null when there is none. */
+  until: string | null;
   /**
    * True when the window holds rows beyond the ones returned — either a store
    * endpoint filled its row cap, or the merged set held more rows than one
@@ -130,15 +253,17 @@ export interface ScanOutcome {
    *
    * This is what separates "the window is empty" from "the window is bigger
    * than one response": a caller seeing `truncated: true` knows to walk
-   * backwards (`nextUntil`) instead of concluding the rows do not exist.
+   * backwards (`nextCursor`) instead of concluding the rows do not exist.
    */
   truncated: boolean;
   /**
-   * `until` for the page after this one, or null when there is none. Never the
-   * time of a folded row: that can be older than entities this page left out.
-   * Always null for "created_desc", whose order is not the window's.
+   * Cursor of the page after this one, or null when there is none. Never the
+   * position of a folded row: that can lie past entities this page left out.
+   * Always null for "created_desc", whose order is not the window's, and for an
+   * incomplete page, which has to be read again: going on would skip the rows
+   * of the surface that failed.
    */
-  nextUntil: string | null;
+  nextCursor: string | null;
 }
 
 function toReference(row: ScanRow): ScanReference {
@@ -178,59 +303,71 @@ export async function runScan(
   store: ScanStore,
   params: ScanParams,
 ): Promise<ScanOutcome> {
-  const { topK, sort, until } = params;
+  const { topK, sort, cursor } = params;
+  const until = params.until ? windowBound(params.until) : params.until;
 
   // With `until` given but no `since`, anchor the default window to the
   // requested upper bound. Anchoring it to "now" would put the floor above the
   // ceiling and return an empty window for every historical query.
   const windowEnd = until ? Date.parse(until) : Number.NaN;
   const anchor = Number.isNaN(windowEnd) ? Date.now() : windowEnd;
+  // The cursor carries the first page's floor, so the default does not move with
+  // the clock between pages.
   const since =
-    params.since ?? new Date(anchor - DEFAULT_WINDOW_MS).toISOString();
+    params.since !== undefined
+      ? windowBound(params.since)
+      : (cursor?.since ?? new Date(anchor - DEFAULT_WINDOW_MS).toISOString());
 
   // Overfetch so the type / state / label post-filters can drop rows without
   // starving the final page.
   const storeLimit = Math.min(topK * 5, STORE_ROW_CAP);
 
-  const buildParams = (pathPrefix?: string): URLSearchParams => {
+  const buildParams = (surface: number, pathPrefix?: string): URLSearchParams => {
     const p = new URLSearchParams();
     p.set("since", since);
     if (until) p.set("until", until);
     p.set("limit", String(storeLimit));
     if (params.repo) p.set("repo", params.repo);
     if (pathPrefix) p.set("path_prefix", pathPrefix);
+    if (cursor) p.set("after", JSON.stringify(readAfter(cursor.position, surface)));
     return p;
   };
 
-  const rows: ScanRow[] = [];
+  type PlacedRow = { row: ScanRow; position: Position };
+  const rows: PlacedRow[] = [];
   let candidateCount = 0;
   let truncated = false;
-  // Newest of the oldest times read by the surfaces that stopped at the cap.
-  // Below it, at least one surface holds rows that were not read.
-  let floor = null as string | null;
+  // First, in scan order, of the last rows read by the surfaces that stopped at
+  // the cap. After it, at least one surface holds rows that were not read.
+  let floor = null as Position | null;
 
   let incomplete = false;
   const collect = async <T>(
-    path: string,
+    path: SurfacePath,
+    keyOf: (record: T) => RowKey,
     map: (record: T) => ScanRow,
     pathPrefix?: string,
   ): Promise<void> => {
+    const surface = SURFACES.findIndex((s) => s.path === path);
     try {
       const res = await store.fetch(
-        new Request(`http://store/${path}?${buildParams(pathPrefix).toString()}`),
+        new Request(`http://store/${path}?${buildParams(surface, pathPrefix).toString()}`),
       );
       if (!res.ok) throw new Error("Scan source unavailable");
       const records = (await res.json()) as T[];
       candidateCount += records.length;
-      const mapped = records.map(map);
+      const placed = records.map((record): PlacedRow => {
+        const row = map(record);
+        return { row, position: { time: row.updated_at, surface, key: keyOf(record) } };
+      });
       // A full page means the cap, not the window, ended the read. The floor is
       // taken before any filter, since it states how far the read got.
       if (records.length >= storeLimit) {
         truncated = true;
-        const oldest = mapped[mapped.length - 1].updated_at;
-        if (floor === null || oldest > floor) floor = oldest;
+        const last = placed[placed.length - 1].position;
+        if (floor === null || comparePositions(last, floor) < 0) floor = last;
       }
-      rows.push(...mapped.filter((row) => wantType(row.type)));
+      rows.push(...placed.filter(({ row }) => wantType(row.type)));
     } catch {
       incomplete = true;
       // Non-critical; continue with the other sources.
@@ -242,7 +379,7 @@ export async function runScan(
 
   // Issues / PRs (one endpoint, two types)
   if (wantType("issue") || wantType("pull_request")) {
-    await collect<IssueRecord>("recent", (r) => ({
+    await collect<IssueRecord>("recent", (r) => [r.repo, r.number], (r) => ({
       type: r.type,
       repo: r.repo,
       number: r.number,
@@ -258,7 +395,7 @@ export async function runScan(
   }
 
   if (wantType("release")) {
-    await collect<ReleaseRecord>("recent-releases", (r) => ({
+    await collect<ReleaseRecord>("recent-releases", (r) => [r.repo, r.tagName], (r) => ({
       type: "release",
       repo: r.repo,
       number: 0,
@@ -276,7 +413,7 @@ export async function runScan(
   }
 
   if (wantType("doc")) {
-    await collect<DocRecord>("recent-docs", (d) => ({
+    await collect<DocRecord>("recent-docs", (d) => [d.repo, d.path], (d) => ({
       type: "doc",
       repo: d.repo,
       number: 0,
@@ -293,7 +430,7 @@ export async function runScan(
   }
 
   if (wantType("wiki_doc")) {
-    await collect<WikiDocRecord>("recent-wiki-docs", (w) => ({
+    await collect<WikiDocRecord>("recent-wiki-docs", (w) => [w.repo, w.pageName], (w) => ({
       type: "wiki_doc",
       repo: w.repo,
       number: 0,
@@ -311,7 +448,7 @@ export async function runScan(
   }
 
   if (wantType("diff")) {
-    await collect<DiffRecord>("recent-diffs", (diff) => ({
+    await collect<DiffRecord>("recent-diffs", (diff) => [diff.repo, diff.commitSha, diff.filePath], (diff) => ({
       type: "diff",
       repo: diff.repo,
       number: 0,
@@ -332,7 +469,7 @@ export async function runScan(
   }
 
   if (wantType("issue_comment")) {
-    await collect<IssueCommentRecord>("recent-comments", (c) => ({
+    await collect<IssueCommentRecord>("recent-comments", (c) => [c.repo, c.commentId], (c) => ({
       type: "issue_comment",
       repo: c.repo,
       number: c.number,
@@ -350,7 +487,7 @@ export async function runScan(
   }
 
   if (wantType("pr_review")) {
-    await collect<PRReviewRecord>("recent-reviews", (r) => ({
+    await collect<PRReviewRecord>("recent-reviews", (r) => [r.repo, r.reviewId], (r) => ({
       type: "pr_review",
       repo: r.repo,
       number: r.number,
@@ -368,7 +505,7 @@ export async function runScan(
   }
 
   if (wantType("pr_review_comment")) {
-    await collect<PRReviewCommentRecord>("recent-review-comments", (rc) => ({
+    await collect<PRReviewCommentRecord>("recent-review-comments", (rc) => [rc.repo, rc.commentId], (rc) => ({
       type: "pr_review_comment",
       repo: rc.repo,
       number: rc.number,
@@ -407,62 +544,55 @@ export async function runScan(
   // metadata we have; assignees / labels are already arrays).
   let filtered = rows;
   if (params.state && params.state !== "all") {
-    filtered = filtered.filter((r) => r.state === params.state);
+    filtered = filtered.filter(({ row }) => row.state === params.state);
   }
   if (params.milestone) {
-    filtered = filtered.filter((r) => r.milestone === params.milestone);
+    filtered = filtered.filter(({ row }) => row.milestone === params.milestone);
   }
   if (params.assignee) {
     const assignee = params.assignee;
-    filtered = filtered.filter((r) => r.assignees.includes(assignee));
+    filtered = filtered.filter(({ row }) => row.assignees.includes(assignee));
   }
   const labels = params.labels;
   if (labels && labels.length > 0) {
-    filtered = filtered.filter((r) => labels.every((l) => r.labels.includes(l)));
+    filtered = filtered.filter(({ row }) => labels.every((l) => row.labels.includes(l)));
   }
   if (params.pathPrefix) {
     const prefix = params.pathPrefix;
     filtered = filtered.filter(
-      (r) => r.type === "doc" && r.doc_path?.startsWith(prefix) === true,
+      ({ row }) => row.type === "doc" && row.doc_path?.startsWith(prefix) === true,
     );
   }
 
   // Time sort. "created_desc" sorts by created_at; "updated_desc" (the scan
-  // default) sorts by updated_at. "relevance" has no meaning here and falls
-  // back to updated_desc.
-  const sortKey: "updated_at" | "created_at" =
-    sort === "created_desc" ? "created_at" : "updated_at";
-  filtered.sort((a, b) => (b[sortKey] ?? "").localeCompare(a[sortKey] ?? ""));
-
+  // default) sorts by updated_at, which is the scan order itself. "relevance"
+  // has no meaning here and falls back to updated_desc.
   // The window is on updated_at, so only that order can be walked back through it.
-  const pageable = sortKey === "updated_at";
+  const pageable = sort !== "created_desc";
+  filtered.sort(
+    (a, b) =>
+      (pageable ? 0 : compareText(b.row.created_at ?? "", a.row.created_at ?? "")) ||
+      comparePositions(a.position, b.position),
+  );
+
+  // Past the floor there are rows that were never read, and going on from there
+  // would skip them. Leave what was read of that part to a later page.
   let readTo = pageable ? floor : null;
+  const end = readTo;
+  if (end !== null) filtered = filtered.filter((r) => comparePositions(r.position, end) <= 0);
 
   // Fold at most one surface's worth of rows a page. Without this bound the
   // folded rows of every surface could pile up in one response, past what a
   // memory trace holds.
   if (filtered.length > storeLimit) {
-    if (pageable) {
-      const end = filtered[storeLimit - 1].updated_at;
-      // Rows sharing the last time stay, so the page is cut only if older ones exist.
-      if (filtered[filtered.length - 1].updated_at < end) {
-        truncated = true;
-        if (readTo === null || end > readTo) readTo = end;
-      }
-    } else {
-      truncated = true;
-      filtered = filtered.slice(0, storeLimit);
-    }
+    truncated = true;
+    filtered = filtered.slice(0, storeLimit);
+    if (pageable) readTo = filtered[storeLimit - 1].position;
   }
-
-  // Below this point rows are missing from the page or were never read, and
-  // paging back from there would skip them. Leave what is there to a later page.
-  const pageFloor = readTo;
-  if (pageFloor !== null) filtered = filtered.filter((r) => r.updated_at >= pageFloor);
 
   // The serial keeps rows without an entity of their own (no `vector_id` here) apart.
   let serial = 0;
-  const groups = groupByEntity(filtered, (r) =>
+  const groups = groupByEntity(filtered, ({ row: r }) =>
     entityKey({
       vectorId: String(serial++),
       repo: r.repo,
@@ -475,13 +605,17 @@ export async function runScan(
   const page = groups.slice(0, topK);
   const cut = groups.length > page.length;
   if (cut) truncated = true;
-  const nextUntil = cut && pageable ? page[page.length - 1].representative.updated_at : pageFloor;
+  const next = cut && pageable ? page[page.length - 1].representative.position : readTo;
 
   return {
-    rows: page.map((g) => ({ ...g.representative, ...entityFields(g.representative, g.others.map(toReference)) })),
+    rows: page.map(({ representative: { row }, others }) => ({
+      ...row,
+      ...entityFields(row, others.map((other) => toReference(other.row))),
+    })),
     since,
+    until: until ?? null,
     truncated,
-    nextUntil,
+    nextCursor: next !== null && !incomplete ? encodeScanCursor({ since, position: next }) : null,
     incomplete,
     filtersUnmatched,
   };

@@ -126,8 +126,16 @@ export const searchInputSchema = z.object({
             "ISO 8601 timestamp (exclusive) — keep only results whose updated_at < until. " +
               "In scan mode the [since, until) window is applied inside the index, so any window " +
               "holding rows returns rows however far back it sits; the response carries " +
-              "truncated: true when the window holds more than one page, and next_until, " +
-              "the value to pass here for the page after it (null when there is none, or under created_desc).",
+              "truncated: true when the window holds more than one page (see cursor).",
+          ),
+        // Longer than the other strings: it carries a row's key, a file path among them.
+        cursor: z
+          .string().max(16384)
+          .optional()
+          .describe(
+            "Scan mode only: the next_cursor of the previous page, passed back unchanged with otherwise the same parameters, " +
+              "to read the page after it. It also keeps the first page's default since when since is omitted. " +
+              "Rejected when it cannot be read, or together with query, vector_ids or sort=\"created_desc\".",
           ),
         include_content: z
           .boolean()

@@ -56,7 +56,7 @@ import {
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
 import { queryNeighbors, getDocsByVectorIds, graphSeeds, issueSlug, type GraphNeighbor } from "./graph.js";
 import { encodeRepoPath } from "./github-path.js";
-import { runScan, type ScanResult } from "./scan.js";
+import { decodeScanCursor, runScan, type ScanResult } from "./scan.js";
 import {
   fetchStoredContent,
   FETCH_CONTENT_MAX_CHARS,
@@ -363,9 +363,10 @@ export function createRagMcpServer(env: Env): McpServer {
         "(@cf/baai/bge-reranker-base; set rerank: false to skip).\n" +
         "  2. Time-ordered activity scan: pass an empty (or omitted) query with sort=\"updated_desc\" or \"created_desc\"; " +
         "optionally narrow via since / until to list recent activity across every type. " +
-        "With updated_desc, a response with truncated: true carries next_until: repeat the call with the since it " +
-        "reports and until set to next_until, until next_until is null, to read the rest of the window. A page may hold fewer than top_k " +
-        "entities, or none, and still carry next_until, and an entity may appear again on a later page. created_desc cannot be walked: next_until is null.\n" +
+        "With updated_desc, a response with truncated: true carries next_cursor: repeat the same call with cursor set to it, " +
+        "until next_cursor is null, to read the rest of the window. A page may hold fewer than top_k entities, or none, and still carry " +
+        "next_cursor, and an entity may appear again on a later page. incomplete: true means a source could not be read: next_cursor is null, " +
+        "so repeat that same call instead of ending there. created_desc cannot be walked: next_cursor is null.\n" +
         "  3. Doc content fetch: pass include_content: true to inline the raw file content of top doc and wiki_doc results " +
         "(docs via GitHub Contents API, wiki_docs via raw.githubusercontent.com/wiki; capped at the first few rows of each).\n" +
         "  4. Stored-content fetch: pass vector_ids (the vector_id values carried by earlier results) to read back the " +
@@ -425,6 +426,7 @@ export function createRagMcpServer(env: Env): McpServer {
       sort,
       since,
       until,
+      cursor,
       include_content,
       vector_ids,
       graph_expand,
@@ -434,11 +436,25 @@ export function createRagMcpServer(env: Env): McpServer {
       // Omitted fusion resolves to rrf everywhere below; only the literal-query
       // hint reads whether it was named (issue #251).
       const fusionExplicit = fusion !== undefined;
-      const memoryRequest = { query, repo, path_prefix, state, labels, milestone, assignee, type, top_k, fusion: fusion ?? "rrf", rerank, ...(doc_context === 'matched' ? { doc_context } : {}), sort, since, until, include_content, vector_ids, graph_expand, graph_hops, use_memory };
+      const memoryRequest = { query, repo, path_prefix, state, labels, milestone, assignee, type, top_k, fusion: fusion ?? "rrf", rerank, ...(doc_context === 'matched' ? { doc_context } : {}), sort, since, until, ...(cursor !== undefined ? { cursor } : {}), include_content, vector_ids, graph_expand, graph_hops, use_memory };
       const remember = (payload: unknown) => rememberResult(env, payload, memoryRequest);
       const matched = doc_context === 'matched';
       if (matched && (!(query ?? '').trim() || vector_ids !== undefined || (type !== 'doc' && type !== 'wiki_doc'))) {
         return { content: [{ type: 'text' as const, text: 'doc_context=matched requires a nonempty query, type=doc or wiki_doc, and no vector_ids' }], isError: true };
+      }
+
+      // A cursor names a place in one scan's order. Anywhere else it would be
+      // ignored without a word, and the caller would take the answer for a page.
+      const scanCursor = cursor === undefined ? undefined : decodeScanCursor(cursor);
+      if (cursor !== undefined) {
+        const cursorError =
+          (query ?? "").trim() || (vector_ids ?? []).length > 0 ? "cursor cannot be combined with query or vector_ids"
+          : sort === "created_desc" ? "cursor cannot be used with sort=created_desc"
+          : scanCursor === null ? "cursor is not a next_cursor value of a scan response"
+          : undefined;
+        if (cursorError) {
+          return { content: [{ type: "text" as const, text: cursorError }], isError: true };
+        }
       }
 
       // ── Fetch mode (vector_ids): stored content for named rows ───
@@ -506,6 +522,7 @@ export function createRagMcpServer(env: Env): McpServer {
           sort: effectiveSort,
           since,
           until,
+          cursor: scanCursor ?? undefined,
         });
 
         // Optional doc content inlining (scan mode).
@@ -525,9 +542,10 @@ export function createRagMcpServer(env: Env): McpServer {
                   mode: "scan",
                   sort: effectiveSort,
                   since: scan.since,
-                  until: until ?? null,
+                  until: scan.until,
                   truncated: scan.truncated,
-                  next_until: scan.nextUntil,
+                  next_cursor: scan.nextCursor,
+                  ...(scan.incomplete ? { incomplete: true } : {}),
                   filters_unmatched: scan.filtersUnmatched,
                   results: items,
                   memory_incomplete: scan.incomplete,

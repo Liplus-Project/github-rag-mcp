@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
 import type { IssueStore } from "./store.js";
 import type { DiffRecord, DocRecord } from "./types.js";
-import { runScan, type ScanOutcome, type ScanParams, type ScanResult } from "./scan.js";
+import { decodeScanCursor, runScan, type ScanOutcome, type ScanParams, type ScanResult } from "./scan.js";
 
 /**
  * Scan mode against a real IssueStore (#194).
@@ -60,6 +60,13 @@ function seed(s: IssueStore): void {
     s.upsertDiff(diff(`2026-${month}-22T00:00:00Z`, `m${month}`, `hist/${month}.md`));
   }
 }
+
+/** The time a page's next_cursor stands at; null when there is no next page. */
+const nextTime = (out: ScanOutcome) => (out.nextCursor === null ? null : decodeScanCursor(out.nextCursor)!.position.time);
+
+/** The page after `out`, read with otherwise the same parameters. */
+const pageAfter = (store: Parameters<typeof runScan>[0], params: ScanParams, out: ScanOutcome) =>
+  runScan(store, { ...params, cursor: decodeScanCursor(out.nextCursor!)! });
 
 async function seeded(name: string) {
   const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName(name));
@@ -174,22 +181,22 @@ describe("scan mode: truncation is distinguishable from an empty window (#194)",
     expect(out.truncated).toBe(false);
   });
 
-  it("walks backwards page by page using next_until", async () => {
+  it("walks backwards page by page using next_cursor", async () => {
     const store = await seeded("scan-walk-back");
-    const window = {
+    const window: ScanParams = {
       repo: REPO,
-      type: "diff" as const,
+      type: "diff",
       topK: 4,
-      sort: "updated_desc" as const,
+      sort: "updated_desc",
       since: "2026-01-01T00:00:00Z",
+      until: "2026-07-28T00:00:00Z",
     };
 
-    const first = await runScan(store, { ...window, until: "2026-07-28T00:00:00Z" });
+    const first = await runScan(store, window);
     expect(first.truncated).toBe(true);
+    expect(nextTime(first)).toBe(first.rows[first.rows.length - 1].updated_at);
 
-    expect(first.nextUntil).toBe(first.rows[first.rows.length - 1].updated_at);
-
-    const second = await runScan(store, { ...window, until: first.nextUntil! });
+    const second = await pageAfter(store, window, first);
     // The walk moves strictly backwards and does not repeat the boundary row.
     expect(second.rows[0].updated_at < first.rows[first.rows.length - 1].updated_at).toBe(true);
     expect(second.rows.map((r) => r.commit_sha)).toEqual(["m06", "m05", "m04", "m03"]);
@@ -220,21 +227,27 @@ describe("scan mode: entity folding (#374)", () => {
   /** Rows a page accounts for, folded ones included. */
   const rowsIn = (out: ScanOutcome) => out.rows.reduce((n, r) => n + (r.same_entity?.count ?? 1), 0);
 
-  /** Follow next_until to the end of the window; `seen` holds every row, folded or not. */
-  async function walk(store: Awaited<ReturnType<typeof storeWith>>, topK: number) {
-    const id = (r: Pick<ScanResult, "type" | "comment_id" | "review_id" | "commit_sha" | "tag_name">) =>
-      `${r.type} ${r.comment_id ?? r.review_id ?? r.commit_sha ?? r.tag_name}`;
+  type Identified = Pick<ScanResult, "type" | "repo" | "number" | "comment_id" | "review_id" | "commit_sha" | "tag_name" | "file_path" | "doc_path" | "wiki_path">;
+  const eventId = (r: Identified) => `${r.type} ${r.comment_id ?? r.review_id ?? r.commit_sha ?? r.tag_name}`;
+  /** Tells every stored row apart, across repositories and files of one commit too. */
+  const fullId = (r: Identified) =>
+    [r.type, r.repo, r.comment_id ?? r.review_id ?? r.tag_name ?? r.doc_path ?? r.wiki_path ?? (r.type === "diff" ? r.commit_sha : r.number), r.type === "diff" ? r.file_path : ""].join(" ");
+
+  /** Follow next_cursor to the end of the window; `seen` holds every row, folded or not. */
+  async function walk(store: Parameters<typeof runScan>[0], topK: number, params: ScanParams = base, id = eventId) {
     const seen = new Set<string>();
     const pages: ScanOutcome[] = [];
-    let until: string | null = base.until!;
-    while (until !== null) {
-      const out: ScanOutcome = await runScan(store, { ...base, topK, until });
+    let cursor: string | null | undefined;
+    while (cursor !== null) {
+      const out: ScanOutcome = await runScan(store, { ...params, topK, cursor: cursor ? decodeScanCursor(cursor)! : undefined });
       expect(out.rows.length).toBeLessThanOrEqual(topK);
-      expect(out.truncated).toBe(out.nextUntil !== null);
+      expect(rowsIn(out)).toBeLessThanOrEqual(Math.min(topK * 5, 100));
+      expect(out.incomplete).toBe(false);
+      expect(out.truncated).toBe(out.nextCursor !== null);
       for (const row of out.rows) for (const r of [row, ...(row.same_entity?.others ?? [])]) seen.add(id(r));
-      if (out.nextUntil !== null) expect(out.nextUntil < until).toBe(true);
-      until = out.nextUntil;
-      expect(pages.push(out)).toBeLessThan(60);
+      expect(out.nextCursor).not.toBe(cursor);
+      cursor = out.nextCursor;
+      expect(pages.push(out)).toBeLessThan(400);
     }
     return { seen, pages };
   }
@@ -261,7 +274,7 @@ describe("scan mode: entity folding (#374)", () => {
       },
     });
     expect(out.rows[1]).not.toHaveProperty("same_entity");
-    expect(out).toMatchObject({ truncated: false, nextUntil: null });
+    expect([out.truncated, nextTime(out)]).toEqual([false, null]);
   });
 
   it("marks recency across a file's doc row and its diffs", async () => {
@@ -307,12 +320,12 @@ describe("scan mode: entity folding (#374)", () => {
     });
     const out = await runScan(store, { ...base, topK: 2 });
     expect(out.rows.map((r) => r.number)).toEqual([1, 2]);
-    expect(out).toMatchObject({ truncated: true, nextUntil: at(40) });
+    expect([out.truncated, nextTime(out)]).toEqual([true, at(40)]);
 
-    const next = await runScan(store, { ...base, topK: 2, until: out.nextUntil! });
+    const next = await pageAfter(store, { ...base, topK: 2 }, out);
     // Issue 2 comes back through its older comment: a repeat, not a loss.
     expect(next.rows.map((r) => [r.type, r.number])).toEqual([["issue", 3], ["issue_comment", 2]]);
-    expect(next).toMatchObject({ truncated: false, nextUntil: null });
+    expect([next.truncated, nextTime(next)]).toEqual([false, null]);
   });
 
   it("holds the page above the newest point where a surface stopped at its cap", async () => {
@@ -328,15 +341,15 @@ describe("scan mode: entity folding (#374)", () => {
     expect(out.rows).toHaveLength(1);
     expect(out.rows[0].same_entity?.count).toBe(5);
     // The rest was read but lies below the floor, so it does not count as a second entity.
-    expect(out).toMatchObject({ truncated: true, nextUntil: at(96) });
+    expect([out.truncated, nextTime(out)]).toEqual([true, at(96)]);
 
     // The floor holds when a filter drops the capped surfaces' own rows.
     const labelled = await runScan(store, { ...base, topK: 1, labels: ["bug"] });
     expect(labelled.rows).toEqual([]);
-    expect(labelled).toMatchObject({ truncated: true, nextUntil: at(96) });
+    expect([labelled.truncated, nextTime(labelled)]).toEqual([true, at(96)]);
   });
 
-  it("gives next_until for a page that filters emptied", async () => {
+  it("gives next_cursor for a page that filters emptied", async () => {
     const store = await storeWith("scan-empty-page", (s) => {
       for (const n of [100, 99, 98, 97, 95, 94]) s.upsertIssue(issue(n, at(n), "closed"));
       s.upsertIssue(issue(10, at(10)));
@@ -346,13 +359,13 @@ describe("scan mode: entity folding (#374)", () => {
     const params: ScanParams = { ...base, type: "issue", state: "open", topK: 1 };
     const first = await runScan(store, params);
     expect(first.rows).toEqual([]);
-    expect(first).toMatchObject({ truncated: true, nextUntil: at(96) });
-    const second = await runScan(store, { ...params, until: first.nextUntil! });
+    expect([first.truncated, nextTime(first)]).toEqual([true, at(96)]);
+    const second = await pageAfter(store, params, first);
     expect(second.rows.map((r) => r.number)).toEqual([10]);
-    expect(second).toMatchObject({ truncated: false, nextUntil: null });
+    expect([second.truncated, nextTime(second)]).toEqual([false, null]);
   });
 
-  it("folds under created_desc without a floor or next_until", async () => {
+  it("folds under created_desc without a floor or next_cursor", async () => {
     const store = await storeWith("scan-fold-created", (s) => {
       for (let i = 0; i < 6; i++) s.upsertIssueComment(comment(100 + i, 1, at(100 - i)));
       // Updated before the comments' floor, created after them all.
@@ -361,14 +374,14 @@ describe("scan mode: entity folding (#374)", () => {
     const params: ScanParams = { ...base, sort: "created_desc", topK: 1 };
     const cut = await runScan(store, params);
     expect(cut.rows.map((r) => r.number)).toEqual([2]);
-    expect(cut).toMatchObject({ truncated: true, nextUntil: null });
+    expect([cut.truncated, nextTime(cut)]).toEqual([true, null]);
 
     const capped = await runScan(store, { ...params, type: "issue_comment" });
     expect(capped.rows[0].same_entity?.count).toBe(5);
-    expect(capped).toMatchObject({ truncated: true, nextUntil: null });
+    expect([capped.truncated, nextTime(capped)]).toEqual([true, null]);
   });
 
-  it.each([1, 2, 3, 20])("reaches every row of the window by following next_until (top_k %i)", async (topK) => {
+  it.each([1, 2, 3, 20])("reaches every row of the window by following next_cursor (top_k %i)", async (topK) => {
     // The comments hold twice the rows one read takes and fold into two issues. The
     // diffs start just below the first read of them, between comments still unread,
     // and are more entities than a page: a page that took them in would skip comments.
@@ -411,25 +424,24 @@ describe("scan mode: entity folding (#374)", () => {
     const first = await runScan(store, { ...base, topK: 3 });
     expect(first.rows.map((r) => r.number)).toEqual([1, 2]);
     expect(rowsIn(first)).toBe(15);
-    expect(first).toMatchObject({ truncated: true, nextUntil: at(86) });
+    expect([first.truncated, nextTime(first)]).toEqual([true, at(86)]);
 
-    const second = await runScan(store, { ...base, topK: 3, until: first.nextUntil! });
+    const second = await pageAfter(store, { ...base, topK: 3 }, first);
     expect(second.rows.map((r) => r.type)).toEqual(["pr_review", "issue_comment", "diff"]);
     expect(rowsIn(second)).toBe(6);
-    expect(second).toMatchObject({ truncated: false, nextUntil: null });
+    expect([second.truncated, nextTime(second)]).toEqual([false, null]);
   });
 
-  it("keeps the rows that share the time the pool stops at", async () => {
+  it("cuts the pool between rows that share a time and goes on with the rest of them", async () => {
     // Rows 14 to 17 share one time; the pool of 15 stops at the second of them.
-    const tied = (i: number) => at(i >= 13 && i <= 16 ? 50 : 100 - i);
-    const cut = await runScan(await storeWith("scan-pool-tie", (s) => alternate(s, 18, (i) => (i === 17 ? at(40) : tied(i)))), { ...base, topK: 3 });
-    expect(rowsIn(cut)).toBe(17);
-    expect(cut).toMatchObject({ truncated: true, nextUntil: at(50) });
-
-    // With nothing older than the tie, every row is on the page.
-    const whole = await runScan(await storeWith("scan-pool-tie-end", (s) => alternate(s, 17, tied)), { ...base, topK: 3 });
-    expect(rowsIn(whole)).toBe(17);
-    expect(whole).toMatchObject({ truncated: false, nextUntil: null });
+    const store = await storeWith("scan-pool-tie", (s) => alternate(s, 18, (i) => at(i >= 13 && i <= 16 ? 50 : i === 17 ? 40 : 100 - i)));
+    const first = await runScan(store, { ...base, topK: 3 });
+    expect(rowsIn(first)).toBe(15);
+    expect([first.truncated, nextTime(first)]).toEqual([true, at(50)]);
+    const second = await pageAfter(store, { ...base, topK: 3 }, first);
+    expect(rowsIn(second)).toBe(3);
+    expect([second.truncated, nextTime(second)]).toEqual([false, null]);
+    expect((await walk(store, 3)).seen.size).toBe(18);
   });
 
   it("stops the page at the newer of the pool's end and a surface's floor", async () => {
@@ -439,7 +451,7 @@ describe("scan mode: entity folding (#374)", () => {
       for (let i = 0; i < 10; i++) s.upsertPRReview(review(2000 + i, 2, at(99 - i * 2)));
     }), { ...base, topK: 3 });
     expect(rowsIn(pool)).toBe(15);
-    expect(pool).toMatchObject({ truncated: true, nextUntil: at(86) });
+    expect([pool.truncated, nextTime(pool)]).toEqual([true, at(86)]);
 
     // Issues are capped with their floor at minute 186 and dropped by state; what is left still overfills the pool.
     const surface = await runScan(await storeWith("scan-floor-newer", (s) => {
@@ -450,7 +462,7 @@ describe("scan mode: entity folding (#374)", () => {
       }
     }), { ...base, topK: 3, state: "active" });
     expect(surface.rows).toEqual([]);
-    expect(surface).toMatchObject({ truncated: true, nextUntil: at(186) });
+    expect([surface.truncated, nextTime(surface)]).toEqual([true, at(186)]);
   });
 
   it("cuts the pool by creation time under created_desc", async () => {
@@ -463,7 +475,7 @@ describe("scan mode: entity folding (#374)", () => {
     });
     const out = await runScan(store, { ...base, sort: "created_desc", topK: 3 });
     expect(out.rows.map((r) => [r.number, r.created_at, r.same_entity?.count])).toEqual([[2, at(309), 10], [1, at(209), 5]]);
-    expect(out).toMatchObject({ truncated: true, nextUntil: null });
+    expect([out.truncated, nextTime(out)]).toEqual([true, null]);
   });
 
   it.each([3, 20])("reaches every row when the pool, not a surface, ends each page (top_k %i)", async (topK) => {
@@ -483,6 +495,136 @@ describe("scan mode: entity folding (#374)", () => {
     expect(pages.map(rowsIn)).toEqual([cap, cap, cap - 3]);
     expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
     expect(seen.size).toBe(expected.size);
+  });
+
+  /**
+   * More rows than one read takes on several surfaces, all at one time, in two
+   * repositories. Ids 1..n sort differently as numbers and as text, and so do
+   * the paths in UTF-8 bytes, in UTF-16 units and in a locale.
+   */
+  const PATHS = ["B.ts", "_.ts", "a.ts", "\uFF5E.ts", "\u{1F600}.ts"];
+  function seedTied(s: IssueStore, expected: Set<string>) {
+    const time = "2026-09-01T02:00:00Z";
+    for (const repo of [REPO, "o/other"]) {
+      for (let i = 1; i <= 130; i++) {
+        // Every third comment folds into issue 1, the others are entities of their own.
+        s.upsertIssueComment({ ...comment(i, i % 3 === 0 ? 1 : 1000 + i, time), repo });
+        expected.add(fullId({ type: "issue_comment", repo, number: 0, comment_id: i }));
+      }
+    }
+    for (let i = 1; i <= 115; i++) {
+      s.upsertPRReview(review(i, 2000 + i, time));
+      s.upsertDiff(diff(time, "one-commit", `src/${i}.ts`));
+      expected.add(fullId({ type: "pr_review", repo: REPO, number: 0, review_id: i }));
+      expected.add(fullId({ type: "diff", repo: REPO, number: 0, commit_sha: "one-commit", file_path: `src/${i}.ts` }));
+    }
+    for (const n of [9, 10, 100]) {
+      s.upsertIssue(issue(n, time));
+      s.upsertRelease({ repo: REPO, tagName: `v${n}`, name: "", body: "", prerelease: false, bodyHash: "h", publishedAt: time, createdAt: time });
+      s.upsertWikiDoc({ repo: REPO, pageName: `P${n}`, extension: "md", contentHash: "h", updatedAt: time });
+      s.upsertPRReviewComment({ ...comment(n, 3000 + n, time), filePath: "a.ts", line: 1, commitId: "c" });
+      expected.add(fullId({ type: "issue", repo: REPO, number: n }));
+      expected.add(fullId({ type: "release", repo: REPO, number: 0, tag_name: `v${n}` }));
+      expected.add(fullId({ type: "wiki_doc", repo: REPO, number: 0, wiki_path: `P${n}` }));
+      expected.add(fullId({ type: "pr_review_comment", repo: REPO, number: 0, comment_id: n }));
+    }
+    for (const path of PATHS) {
+      s.upsertDoc({ repo: REPO, path, blobSha: "b", updatedAt: time });
+      expected.add(fullId({ type: "doc", repo: REPO, number: 0, doc_path: path }));
+    }
+    // One row on either side of the shared time.
+    s.upsertIssueComment(comment(5001, 5001, at(121)));
+    s.upsertIssueComment(comment(5002, 5002, at(119)));
+    for (const id of [5001, 5002]) expected.add(fullId({ type: "issue_comment", repo: REPO, number: 0, comment_id: id }));
+  }
+
+  it.each([2, 7, 20])("reaches every row when more rows than a page share one time on several surfaces (top_k %i, #380)", async (topK) => {
+    const expected = new Set<string>();
+    const store = await storeWith(`scan-tied-${topK}`, (s) => seedTied(s, expected));
+    const { seen, pages } = await walk(store, topK, { ...base, repo: undefined }, fullId);
+    expect(pages.length).toBeGreaterThan(5);
+    expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
+    expect(seen.size).toBe(expected.size);
+  });
+
+  it("orders keys of one time as the store does: numbers as numbers, text by its bytes (#380)", async () => {
+    const store = await storeWith("scan-key-order", (s) => {
+      for (const path of [...PATHS].reverse()) s.upsertDiff(diff(at(5), "c", path));
+      for (const id of [100, 10, 9]) s.upsertIssueComment(comment(id, id, at(5)));
+    });
+    // Diffs are a surface before comments, whatever their keys.
+    const out = await runScan(store, base);
+    expect(out.rows.map((r) => r.file_path ?? r.comment_id)).toEqual([...PATHS, 9, 10, 100]);
+
+    // Page by page, the store resumes where the merge stopped.
+    const { pages } = await walk(store, 1, base, fullId);
+    expect(pages.flatMap((p) => p.rows.map((r) => r.file_path ?? r.comment_id))).toEqual([...PATHS, 9, 10, 100]);
+  });
+
+  it("gives no cursor for a page a surface failed on, and reaches its rows when the call is repeated (#380)", async () => {
+    const expected = new Set<string>();
+    const stub = await storeWith("scan-failed-surface", (s) => {
+      for (let i = 0; i < 12; i++) {
+        s.upsertIssueComment(comment(100 + i, 100 + i, at(100 - i)));
+        s.upsertDiff(diff(at(100 - i), `sha${i}`, `src/${i}.ts`));
+        expected.add(`issue_comment ${100 + i}`).add(`diff sha${i}`);
+      }
+    });
+    let failing = false;
+    const store = {
+      fetch: async (request: Request) =>
+        failing && new URL(request.url).pathname === "/recent-diffs" ? new Response("down", { status: 503 }) : stub.fetch(request),
+    };
+    const params = { ...base, topK: 3 };
+    const seen = new Set<string>();
+    let cursor: string | null | undefined;
+    for (let page = 0; cursor !== null; page++) {
+      const input = { ...params, cursor: cursor ? decodeScanCursor(cursor)! : undefined };
+      if (page === 1) {
+        failing = true;
+        const failed = await runScan(store, input);
+        expect(failed.rows.length).toBeGreaterThan(0);
+        expect(failed).toMatchObject({ incomplete: true, nextCursor: null });
+        failing = false;
+      }
+      const out: ScanOutcome = await runScan(store, input);
+      expect(out.incomplete).toBe(false);
+      for (const r of out.rows) seen.add(eventId(r));
+      cursor = out.nextCursor;
+      expect(page).toBeLessThan(30);
+    }
+    expect([...expected].filter((e) => !seen.has(e))).toEqual([]);
+  });
+});
+
+describe("scan mode: window bounds against fractional seconds (#380)", () => {
+  const second = "2026-12-22T06:46:50";
+  async function storeAround(name: string) {
+    const stub = env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName(name));
+    await runInDurableObject(stub, (s: IssueStore) => {
+      const doc = (path: string, updatedAt: string) => s.upsertDoc({ repo: REPO, path, blobSha: "b", updatedAt });
+      doc("before.md", "2026-12-22T06:46:49.999Z");
+      doc("fraction.md", `${second}.364Z`);
+      doc("zero.md", `${second}.000Z`);
+      doc("after.md", "2026-12-22T06:46:51Z");
+      s.upsertDiff(diff(`${second}Z`, "whole", "whole.ts"));
+    });
+    return stub;
+  }
+  const paths = (out: ScanOutcome) => out.rows.map((r) => r.doc_path ?? r.file_path).sort();
+  const window = { repo: REPO, topK: 10, sort: "updated_desc" as const };
+
+  it.each([
+    ["whole seconds", `${second}Z`],
+    ["a UTC offset", "2026-12-22T15:46:50+09:00"],
+  ])("splits rows at a bound given in %s", async (name, bound) => {
+    const store = await storeAround(`scan-bounds-${name}`);
+    const below = await runScan(store, { ...window, since: "2026-12-22T06:46:00Z", until: bound });
+    expect(paths(below)).toEqual(["before.md"]);
+    expect(below.until).toBe(`${second}.000Z`);
+    const from = await runScan(store, { ...window, since: bound, until: "2026-12-22T06:47:00Z" });
+    expect(paths(from)).toEqual(["after.md", "fraction.md", "whole.ts", "zero.md"]);
+    expect(from.since).toBe(`${second}.000Z`);
   });
 });
 

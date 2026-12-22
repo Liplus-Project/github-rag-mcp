@@ -377,7 +377,7 @@ This store supports:
 - time-ordered activity scan through `search` (empty or omitted query)
 - enrichment of semantic search hits
 
-**Recency window.** Every `/recent*` endpoint reads a half-open window `[since, until)` over the surface's own timestamp column (`updated_at`, `published_at`, `commit_date`), newest first, capped at `limit` rows. Both bounds are part of the SQL. Applying `until` to the returned rows instead is what made old windows unreachable: the cap takes the newest rows first and the filter then drops all of them, so a window holding thousands of rows still read as zero (issue #194). The per-endpoint cap stays — it bounds the subrequest / D1 read budget — but it now truncates the window rather than replacing it.
+**Recency window.** Every `/recent*` endpoint reads a half-open window `[since, until)` over the surface's own timestamp column (`updated_at`, `published_at`, `commit_date`), newest first, capped at `limit` rows. Rows sharing a time are ordered by primary key, and `after` resumes a read behind a given row. Both bounds are part of the SQL. Applying `until` to the returned rows instead is what made old windows unreachable: the cap takes the newest rows first and the filter then drops all of them, so a window holding thousands of rows still read as zero (issue #194). The per-endpoint cap stays — it bounds the subrequest / D1 read budget — but it now truncates the window rather than replacing it.
 
 ### 8. Graph Index (opt-in, D1 `doc_edges`)
 
@@ -544,6 +544,7 @@ Parameters:
 - `sort` optional — `relevance` / `updated_desc` / `created_desc` (default: `relevance` in search mode, `updated_desc` in scan mode)
 - `include_content` optional — inline live doc / wiki_doc content (default false)
 - `since` / `until` optional — half-open time window `[since, until)`
+- `cursor` optional — in scan mode, the `next_cursor` of the previous response; reads the page after it
 - `vector_ids` optional — stored-content fetch; see below
 
 Returns:
@@ -567,7 +568,7 @@ The checks are existence probes run only when the candidate set is empty — a n
 
 Scan mode probes `repo` only when no candidate rows were collected and the scan sources completed. Its existence probe reads all eight structured-store source tables, without time, type, path, or other filters; it does not use `search_docs`. An existing repo outside the window or selected type therefore returns `filters_unmatched: []`. Failed or malformed probes add no mismatch. Scan mode does not probe `path_prefix`.
 
-Scan mode folds rows of the same entity too, counting `top_k` in entities, and adds two top-level fields, `truncated` and `next_until`. `truncated` is true when the window holds more rows than the response carries — an endpoint filled its row cap, the merged rows were cut at the `min(top_k * 5, 100)` one page folds, or the merged set held more than `top_k` entities. This is what tells a caller that zero results means "no such rows" rather than "the read stopped short": walk backwards by re-issuing the scan with `until` set to `next_until`, until it is `null` (`created_desc` cannot be walked, and always gives `null`). A gap-hunting tool that cannot separate those two answers reports absent rows that exist and misses rows that do not, which is how #178 was mis-diagnosed twice in one day.
+Scan mode folds rows of the same entity too, counting `top_k` in entities, and adds two top-level fields, `truncated` and `next_cursor`. `truncated` is true when the window holds more rows than the response carries — an endpoint filled its row cap, the merged rows were cut at the `min(top_k * 5, 100)` one page folds, or the merged set held more than `top_k` entities. This is what tells a caller that zero results means "no such rows" rather than "the read stopped short": walk backwards by re-issuing the scan with the same parameters and `cursor` set to `next_cursor`, until it is `null` (`created_desc` cannot be walked, and always gives `null`). A response for which one source could not be read carries `incomplete: true` and `next_cursor: null`; repeat that same call. A gap-hunting tool that cannot separate those two answers reports absent rows that exist and misses rows that do not, which is how #178 was mis-diagnosed twice in one day.
 
 **Stored-content fetch (`vector_ids`).** Pass the `vector_id` values carried by earlier results and the tool returns the body text the index already holds for those exact rows. Every indexed type is covered — `issue`, `pull_request`, `issue_comment`, `pr_review`, `pr_review_comment`, `release`, `diff`, `doc`, `wiki_doc` — where before only `doc` and `wiki_doc` had any path to a body at all, so locating something with `search` and then reading it cost a second round trip through `gh` or grep. The text is read from D1; no GitHub API call is made, and the subrequest budget is untouched.
 

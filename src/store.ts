@@ -34,7 +34,18 @@ export type RecentWindowOpts = {
   limit?: number;
   repo?: string;
   pathPrefix?: string;
+  after?: RecentAfter;
 };
+
+/** Values of a surface's primary key, in the order of its key columns. */
+export type RowKey = (string | number)[];
+
+/**
+ * Read only rows that come after a position in the scan order (time descending,
+ * then key ascending). `tied` says which rows at exactly `time` still come:
+ * all of them, none of them, or those whose key is greater than the given one.
+ */
+export type RecentAfter = { time: string; tied: "all" | "none" | RowKey };
 
 /** Row shape returned by SQLite for the issues table */
 type IssueRow = {
@@ -537,7 +548,10 @@ export class IssueStore implements DurableObject {
 
   /**
    * Build the shared recency-window query: rows whose `timeCol` falls in
-   * [since, until), newest first, capped at `limit`.
+   * [since, until), newest first, capped at `limit`. Rows sharing a time are
+   * ordered by their primary key, so the order is total and a read can resume
+   * after any row (`after`). Text compares bytewise (SQLite's BINARY collation);
+   * `runScan` sorts the merged rows the same way.
    *
    * `until` is part of the SQL rather than something the caller filters out of
    * the result. A caller-side `until` filter over a recency-capped candidate
@@ -545,11 +559,12 @@ export class IssueStore implements DurableObject {
    * takes the newest rows first and the filter then drops all of them, so an
    * arbitrarily populated old window reads as empty (issue #194).
    *
-   * `table` and `timeCol` are internal literals, never caller input.
+   * `table`, `timeCol` and `keyCols` are internal literals, never caller input.
    */
   private recentWindowQuery(
     table: string,
     timeCol: string,
+    keyCols: readonly string[],
     opts?: RecentWindowOpts,
     pathColumn?: string,
   ): { query: string; params: (string | number)[] } {
@@ -574,18 +589,29 @@ export class IssueStore implements DurableObject {
       conditions.push(`${timeCol} < ?`);
       params.push(opts.until);
     }
+    if (opts?.after) {
+      const { time, tied } = opts.after;
+      conditions.push(`${timeCol} ${tied === "none" ? "<" : "<="} ?`);
+      params.push(time);
+      if (Array.isArray(tied)) {
+        conditions.push(
+          `(${timeCol} < ? OR (${keyCols.join(", ")}) > (${keyCols.map(() => "?").join(", ")}))`,
+        );
+        params.push(time, ...tied);
+      }
+    }
     params.push(limit);
 
     return {
       query:
         `SELECT * FROM ${table} WHERE ${conditions.join(" AND ")} ` +
-        `ORDER BY ${timeCol} DESC LIMIT ?`,
+        `ORDER BY ${timeCol} DESC, ${keyCols.join(", ")} LIMIT ?`,
       params,
     };
   }
 
   getRecentActivity(opts?: RecentWindowOpts): IssueRecord[] {
-    const { query, params } = this.recentWindowQuery("issues", "updated_at", opts);
+    const { query, params } = this.recentWindowQuery("issues", "updated_at", ["repo", "number"], opts);
     const cursor = this.sql.exec<IssueRow>(query, ...params);
     return [...cursor].map(rowToIssueRecord);
   }
@@ -645,6 +671,7 @@ export class IssueStore implements DurableObject {
     const { query, params } = this.recentWindowQuery(
       "releases",
       "published_at",
+      ["repo", "tag_name"],
       opts,
     );
     const cursor = this.sql.exec<ReleaseRow>(query, ...params);
@@ -701,7 +728,7 @@ export class IssueStore implements DurableObject {
   }
 
   getRecentDocs(opts?: RecentWindowOpts): DocRecord[] {
-    const { query, params } = this.recentWindowQuery("docs", "updated_at", opts, "path");
+    const { query, params } = this.recentWindowQuery("docs", "updated_at", ["repo", "path"], opts, "path");
     const cursor = this.sql.exec<DocRow>(query, ...params);
     return [...cursor].map(rowToDocRecord);
   }
@@ -747,6 +774,7 @@ export class IssueStore implements DurableObject {
     const { query, params } = this.recentWindowQuery(
       "wiki_docs",
       "updated_at",
+      ["repo", "page_name"],
       opts,
     );
     const cursor = this.sql.exec<WikiDocRow>(query, ...params);
@@ -822,6 +850,7 @@ export class IssueStore implements DurableObject {
     const { query, params } = this.recentWindowQuery(
       "diffs",
       "commit_date",
+      ["repo", "commit_sha", "file_path"],
       opts,
     );
     const cursor = this.sql.exec<DiffRow>(query, ...params);
@@ -872,6 +901,7 @@ export class IssueStore implements DurableObject {
     const { query, params } = this.recentWindowQuery(
       "issue_comments",
       "updated_at",
+      ["repo", "comment_id"],
       opts,
     );
     const cursor = this.sql.exec<IssueCommentRow>(query, ...params);
@@ -925,6 +955,7 @@ export class IssueStore implements DurableObject {
     const { query, params } = this.recentWindowQuery(
       "pr_reviews",
       "updated_at",
+      ["repo", "review_id"],
       opts,
     );
     const cursor = this.sql.exec<PRReviewRow>(query, ...params);
@@ -981,6 +1012,7 @@ export class IssueStore implements DurableObject {
     const { query, params } = this.recentWindowQuery(
       "pr_review_comments",
       "updated_at",
+      ["repo", "comment_id"],
       opts,
     );
     const cursor = this.sql.exec<PRReviewCommentRow>(query, ...params);
@@ -1172,16 +1204,18 @@ export class IssueStore implements DurableObject {
 
     /**
      * Query-string form of the recency window shared by every `/recent*`
-     * endpoint: `since` / `until` / `limit` / `repo`.
+     * endpoint: `since` / `until` / `limit` / `repo`, and `after` as JSON.
      */
     const recentOpts = (): RecentWindowOpts => {
       const limit = url.searchParams.get("limit");
+      const after = url.searchParams.get("after");
       return {
         since: url.searchParams.get("since") ?? undefined,
         until: url.searchParams.get("until") ?? undefined,
         limit: limit ? parseInt(limit, 10) : undefined,
         repo: url.searchParams.get("repo") ?? undefined,
         pathPrefix: url.searchParams.get("path_prefix") ?? undefined,
+        after: after ? (JSON.parse(after) as RecentAfter) : undefined,
       };
     };
 
