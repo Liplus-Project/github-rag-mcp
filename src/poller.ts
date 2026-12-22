@@ -2498,9 +2498,10 @@ async function fetchPRReviewComments(
  * whose fetch failed is passed all the same, and is retried on the next lap: held,
  * a parent that fails on every attempt would stop the walk.
  *
- * An offset can drift as parents are updated or added, since that moves them to
- * the front: the parent at the cursor slides back and is read twice, and none is
- * skipped.
+ * An offset can drift. Parents updated or added move to the front, so the parent
+ * at the cursor slides back and is read twice. A deleted parent the cursor had
+ * already passed closes the list up by one, so one other parent, the one at the
+ * cursor, is passed unread and is read on the next lap (issue #351).
  */
 export async function pollComments(
   repo: string,

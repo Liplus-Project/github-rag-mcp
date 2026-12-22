@@ -802,7 +802,7 @@ The retrieval system indexes those surfaces. It does not replace them as source 
 - webhook updates should be applied as soon as practical
 - cron should reconcile any drift
 - failed embeddings must remain retryable
-- deleted issues / PRs / releases / docs must be removable from both the semantic index (Vectorize) and the sparse index (D1 FTS5)
+- deleted issues / PRs / releases / docs must be removable from the semantic index (Vectorize), the sparse index (D1 FTS5) and the structured store
 - commit diffs are append-only and are not part of the delete path
 
 ## Current Deployment Assumptions
