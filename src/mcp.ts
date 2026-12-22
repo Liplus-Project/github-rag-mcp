@@ -63,6 +63,7 @@ import {
   FETCH_MAX_VECTOR_IDS,
 } from "./fetch.js";
 import { entityFields, entityKey, groupByEntity } from "./aggregate.js";
+import { windowBound } from "./window-bound.js";
 import { pathPrefixRange, validateDocPathPrefix } from "./path-prefix.js";
 import { queryMatchedFts, resolveMatchedContexts, unavailableCoverage, type MatchedSearch, type ContextOutcome } from './matched-context.js';
 
@@ -620,6 +621,11 @@ export function createRagMcpServer(env: Env): McpServer {
               };
             })();
 
+      // Both time filters below, and the response, use these bounds rather than
+      // the caller's text (issue #387).
+      const windowSince = since === undefined ? undefined : windowBound(since);
+      const windowUntil = until === undefined ? undefined : windowBound(until);
+
       // ── Sparse path: D1 FTS5 BM25 query ──────────────────────
       let retrievalIncomplete = false;
       let matchedSearch: MatchedSearch | undefined;
@@ -637,7 +643,7 @@ export function createRagMcpServer(env: Env): McpServer {
               }
               if (milestone) ftsFilter.milestone = milestone;
               if (path_prefix) ftsFilter.pathPrefix = path_prefix;
-              if (matched) Object.assign(ftsFilter, { labels, assignee, since, until });
+              if (matched) Object.assign(ftsFilter, { labels, assignee, since: windowSince, until: windowUntil });
               try {
                 if (matched) {
                   matchedSearch = await queryMatchedFts(env.DB_FTS, trimmedQuery, internalTopK, ftsFilter, fusionMode === 'dense_only');
@@ -796,11 +802,11 @@ export function createRagMcpServer(env: Env): McpServer {
           return all.has(assignee);
         });
       }
-      if (since) {
-        filtered = filtered.filter((f) => resolveUpdatedAt(f.vectorId) >= since);
+      if (windowSince) {
+        filtered = filtered.filter((f) => resolveUpdatedAt(f.vectorId) >= windowSince);
       }
-      if (until) {
-        filtered = filtered.filter((f) => resolveUpdatedAt(f.vectorId) < until);
+      if (windowUntil) {
+        filtered = filtered.filter((f) => resolveUpdatedAt(f.vectorId) < windowUntil);
       }
 
       // ── Reranker (3rd tier): cross-encoder re-scoring ────────
@@ -1290,8 +1296,8 @@ export function createRagMcpServer(env: Env): McpServer {
                 //     least one item carries a non-null `rerank_score`.
                 rerank_requested: rerankEnabled,
                 rerank_applied: rerankApplied,
-                since: since ?? null,
-                until: until ?? null,
+                since: windowSince ?? null,
+                until: windowUntil ?? null,
                 graph_expanded: graphExpand,
                 graph_neighbors: graphItems.length,
                 results: items,
