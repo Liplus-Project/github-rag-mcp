@@ -23,24 +23,24 @@ Admin endpoints for other surfaces are on their own pages: `/admin/backfill-wiki
 
 ## Pass conditions
 
-- **R-1** — None.
+- **R-1** — With no token, an empty one or one that does not match (a prefix, extra characters or another case included), and while the Worker's own token is unset or empty, every admin endpoint answers 401 and touches neither the stores nor the network. `GET` does not run it even with the token. Endpoints that require `repo` answer 400 without it.
 - **R-2** — Only numbers without an index row are ingested; when the index covers every number, nothing is written. Numbers GitHub does not have are counted without calling the pipeline, and non-404 errors surface instead of counting as absent. Stopping at the cap returns the `cursor` it stopped at, and feeding it back drains the whole gap. The `cursor` stays one below a failed number, and `done` is not reported while a candidate is left. `dry_run` neither fetches nor writes.
 - **R-3** — Only rows GitHub no longer lists as open are closed, and a second pass does nothing. It does not answer from a truncated listing, and a GitHub error is not treated as an empty list. Vectorize reads are batched and never send more IDs than allowed. A row with no vector is counted without blocking the sparse repair.
 - **R-4** — Only old IDs rebuilt from the tree's `.md` files are deleted, and they never collide with current IDs. Explicit paths come first, and a path in both is handled once. `dry_run` counts the same candidates the real run would delete. Stopping at the cap returns a `cursor`, and feeding it back deletes the rest. Deletes are batched.
-- **R-5** — None.
-- **R-6** — None.
+- **R-5** — Only the given phase's watermark moves to the time of `since` (UTC); the other stays. Without `phase` it is `forward`. A missing, empty or unparsable `since`, or an unknown `phase`, answers 400 and moves neither.
+- **R-6** — The given repository's issue / release body hashes, doc records, watermarks and FTS5 rows are gone, and other repositories' remain.
 - **R-7** — Identities of unchanged old rows are filled in, and re-running gives the same result.
 
 ## Verification
 
 CI runs the root `npm test` (`.github/workflows/ci.yml`).
 
-- **R-1** — None.
+- **R-1** — `src/admin.workers.test.ts` "admin endpoint authentication". Its endpoint list is checked against `src/index.ts`, so a new endpoint left out of it fails the test.
 - **R-2** — `src/backfill-issue-index.test.ts`, every test.
 - **R-3** — `src/backfill-issue-state.test.ts`, every test. `src/backfill-issue-state.workers.test.ts`, every test.
 - **R-4** — `src/purge-legacy.test.ts`, every test.
-- **R-5** — None. In operation, observable through the response's `watermarkKey` and `lastPolledAt`.
-- **R-6** — None.
+- **R-5** — `src/admin.workers.test.ts` "/admin/diff-watermark". In operation, observable through the response's `watermarkKey` and `lastPolledAt`.
+- **R-6** — `src/admin.workers.test.ts` "/admin/reset-hashes", up to the clearing. The re-embedding by the next cron: None. Wiki and diff rows not coming back is tracked in [#346](https://github.com/Liplus-Project/github-rag-mcp/issues/346).
 - **R-7** — `src/memory-e2e.workers.test.ts` "bounded historical ID backfill repairs unchanged stored events atomically and idempotently", "event IDs repair unchanged legacy rows without embeddings, and versions/events never alias".
 
 ## Implementation

@@ -23,24 +23,24 @@
 
 ## 合格条件
 
-- **R-1** — 未。
+- **R-1** — token が無い・空・一致しない（前方一致、余分な文字、大文字小文字違いを含む）とき、Worker 側の token が未設定か空のときは、すべての管理 endpoint が 401 を返し、保存先にも外部にも触れない。token が合っていても `GET` では動かない。`repo` を要する endpoint は、無ければ 400。
 - **R-2** — 索引の無い番号だけが取り込まれ、索引が全番号を覆っていれば何も書かれない。GitHub に無い番号は pipeline を呼ばずに数えられ、404 以外のエラーは「無い」と数えずに表に出る。上限で止まると止まった番号の `cursor` が返り、それを渡し続けると欠けが全部埋まる。失敗した番号の手前で `cursor` が留まり、未取り込みが残る間は `done` にならない。`dry_run` は取得も書き込みもしない。
 - **R-3** — GitHub が `open` と示さない行だけが閉じられ、2 回目は何もしない。打ち切られた一覧からは答えない。GitHub のエラーを空の一覧と扱わない。Vectorize の読み取りはまとめて行い、一度に送る ID 数が上限を超えない。vector の無い行は数えた上で sparse 側の修復を止めない。
 - **R-4** — tree の `.md` から組み直した旧 ID だけが削除され、現行の ID と衝突しない。明示した path が先に扱われ、両方にある path は 1 回だけ。`dry_run` は本番と同じ候補を数える。上限で止まると `cursor` が返り、渡し続けると残りが消える。削除はまとめて呼ぶ。
-- **R-5** — 未。
-- **R-6** — 未。
+- **R-5** — 指定した段の watermark だけが `since` の時刻（UTC）に動き、もう一方は変わらない。`phase` の省略は `forward`。`since` が無い・空・読めないとき、`phase` が不明なときは 400 で、どちらも動かない。
+- **R-6** — 指定した repository の issue / release の本文 hash・文書の記録・watermark・FTS5 の行が消え、ほかの repository のものは残る。
 - **R-7** — 未変更の旧行の識別が補われ、再実行しても結果が同じ。
 
 ## 確認方法
 
 CI テストはルートの `npm test` で実行する（`.github/workflows/ci.yml`）。
 
-- **R-1** — 未。
+- **R-1** — `src/admin.workers.test.ts` 「admin endpoint authentication」。管理 endpoint の一覧は `src/index.ts` と突き合わせるので、増えた endpoint が検査から漏れると失敗する。
 - **R-2** — `src/backfill-issue-index.test.ts` 全件。
 - **R-3** — `src/backfill-issue-state.test.ts` 全件。`src/backfill-issue-state.workers.test.ts` 全件。
 - **R-4** — `src/purge-legacy.test.ts` 全件。
-- **R-5** — 未。運用ではレスポンスの `watermarkKey` と `lastPolledAt` で観測できる。
-- **R-6** — 未。
+- **R-5** — `src/admin.workers.test.ts` 「/admin/diff-watermark」。運用ではレスポンスの `watermarkKey` と `lastPolledAt` で観測できる。
+- **R-6** — `src/admin.workers.test.ts` 「/admin/reset-hashes」。消去までを確かめる。次の cron での埋め込み直しは未。wiki と diff の行が戻らない食い違いは [#346](https://github.com/Liplus-Project/github-rag-mcp/issues/346)。
 - **R-7** — `src/memory-e2e.workers.test.ts` 「bounded historical ID backfill repairs unchanged stored events atomically and idempotently」、「event IDs repair unchanged legacy rows without embeddings, and versions/events never alias」。
 
 ## 実現
