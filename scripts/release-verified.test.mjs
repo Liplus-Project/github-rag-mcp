@@ -18,6 +18,9 @@ const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
 const VERSION = '0.13.0';
 const TGZ_NAME = `github-rag-mcp-${VERSION}.tgz`;
 const MCPB_NAME = 'github-rag-mcp.mcpb';
+const CI_YML = '.github/workflows/ci.yml';
+const CD_YML = '.github/workflows/cd.yml';
+const WORKFLOWS = { [CI_YML]: 'c1', [CD_YML]: 'd1' };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const integrity = bytes => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
@@ -59,6 +62,9 @@ function fakeGh(state = {}) {
     runs: [{ id: 42, head_sha: COMMIT, event: 'push', head_branch: 'main', conclusion: 'success', html_url: 'https://example.test/run/42' }],
     artifacts: [{ name: `github-rag-mcp-packages-${COMMIT}`, expired: false }],
     files: { [MCPB_NAME]: MCPB, [TGZ_NAME]: TGZ },
+    candidateWorkflows: WORKFLOWS,
+    defaultWorkflows: WORKFLOWS,
+    treeTruncated: false,
     failUpload: false,
     ...state,
   };
@@ -80,6 +86,18 @@ function fakeGh(state = {}) {
       return JSON.stringify(s.comment);
     }
     if (method === 'GET' && url === `repos/${REPO}/issues/700`) return JSON.stringify(s.issue);
+    if (method === 'GET' && url === `repos/${REPO}`) return JSON.stringify({ default_branch: 'trunk' });
+    if (method === 'GET' && url.includes('/git/trees/')) {
+      const ref = url.match(/\/git\/trees\/([^?]+)\?recursive=1$/)?.[1];
+      assert.ok([COMMIT, 'trunk'].includes(ref), 'the workflow files are read at the recorded commit and the default branch');
+      // A file outside .github/workflows/ always differs: it must not count.
+      const tree = [
+        { path: '.github/workflows', type: 'tree', sha: `tree-${ref}` },
+        { path: 'README.md', type: 'blob', sha: `readme-${ref}` },
+        ...Object.entries(ref === COMMIT ? s.candidateWorkflows : s.defaultWorkflows).map(([path, sha]) => ({ path, type: 'blob', sha })),
+      ];
+      return JSON.stringify({ tree, truncated: s.treeTruncated });
+    }
     if (method === 'GET' && url.includes('/git/matching-refs/tags/')) return JSON.stringify(s.tags.map(tag => ({ ref: `refs/tags/${tag}` })));
     if (method === 'GET' && url.startsWith(`repos/${REPO}/releases?`)) return s.releases.join('\n');
     if (method === 'GET' && url.includes('/actions/workflows/ci.yml/runs?')) return JSON.stringify({ workflow_runs: s.runs });
@@ -193,7 +211,7 @@ test('release-packaging R-5: matching packages go to a draft, then npm, then the
   const { published, error, order } = await run();
   assert.equal(error, undefined);
   assert.equal(published.draft, false);
-  assert.deepEqual(kinds(order), ['read', 'read', 'read', 'read', 'read', 'read', 'download', 'draft', 'upload', 'upload', 'npm-publish', 'publish']);
+  assert.deepEqual(kinds(order), ['read', 'read', 'read', 'read', 'read', 'read', 'download', 'read', 'read', 'read', 'draft', 'upload', 'upload', 'npm-publish', 'publish']);
   const draft = order.find(args => kinds([args])[0] === 'draft');
   for (const field of [`tag_name=v${VERSION}`, `target_commitish=${COMMIT}`, 'body=概要', 'draft=true', 'prerelease=false', 'generate_release_notes=true']) assert.ok(draft.includes(field), field);
   const npmPublish = order.find(args => args[0] === 'publish');
@@ -283,6 +301,24 @@ test('release-packaging R-5: the artifact files are matched by name, SHA-256 and
   const wrong = tgz({ 'package/package.json': packageJson({ version: '0.12.0' }) });
   const body = recordBody({ npm: `${TGZ_NAME} ${sha256(wrong)}` });
   await refusesEarly({ gh: { files: { [MCPB_NAME]: MCPB, [TGZ_NAME]: wrong }, comment: { body, author_association: 'MEMBER', issue_url: `https://api.github.com/repos/${REPO}/issues/700` } } }, /packs github-rag-mcp@0.12.0/);
+});
+
+test('release-packaging R-5: a commit whose workflow files the default branch does not hold is refused before anything is made', async () => {
+  await refusesEarly({ gh: { candidateWorkflows: { ...WORKFLOWS, [CD_YML]: 'd0' } } }, /differ from trunk .*cd\.yml/);
+  await refusesEarly({ gh: { defaultWorkflows: { [CI_YML]: 'c1' } } }, /not on it: \.github\/workflows\/cd\.yml\./);
+  await refusesEarly({ gh: { treeTruncated: true } }, /came back incomplete/);
+});
+
+test('release-packaging R-5: the workflow file refusal names only the differing files and says how to go on', async () => {
+  const { error } = await refuses({ gh: { candidateWorkflows: { ...WORKFLOWS, [CD_YML]: 'd0', '.github/workflows/old.yml': 'o1' } } }, /cd\.yml, \.github\/workflows\/old\.yml\./);
+  assert.ok(!error.message.includes('ci.yml'), 'an unchanged file is not named');
+  assert.match(error.message, /newer commit of trunk as the candidate, run the real-device check again/);
+});
+
+test('release-packaging R-5: a workflow file only the default branch has does not stop the release', async () => {
+  const { published, error } = await run({ gh: { defaultWorkflows: { ...WORKFLOWS, '.github/workflows/new.yml': 'n1' } } });
+  assert.equal(error, undefined);
+  assert.equal(published.draft, false);
 });
 
 test('release-packaging R-5: cleanup deletes a left draft and never a published release', async () => {
