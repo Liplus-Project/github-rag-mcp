@@ -14,7 +14,7 @@ GitHub で issue・PR・release・コメント・review・push が起きたと�
 - **R-6 push の diff** — 既定ブランチへの push だけを扱う。push に含まれる commit ごとに、変更された file 1 つを 1 件の diff として索引する（commit message・file path・patch を入力にする）。削除済みのファイルや `.md` 以外のファイルも対象にする。
 - **R-7 push の文書** — 既定ブランチへの push で追加・変更された `.md` 文書を索引し直す。同じ push の中で追加と削除が重なったときは、後の commit の操作を採る。パスに `#`・`?`・`%`・空白を含む文書も、パスの各部分を符号化した URL で読む。
 - **R-8 push での文書削除** — push で消えた `.md` 文書は、Vectorize・D1 FTS5・構造化ストアの 3 面をそれぞれ独立に消す。1 面の失敗で他の面の削除や、後続の文書の削除を止めない。構造化ストアの記録は他の 2 面が消えたときだけ消す。応答の `deleted` は 3 面すべてが消えた文書の数で、`removed - deleted` が部分失敗の数になる。
-- **R-9 関係エッジ** — issue / PR の本文を埋め込んだ配信では、その本文の `## Related Issues` から関係エッジを作り直す。メタデータだけの配信ではエッジに触れない。削除の配信では、その item から出るエッジとその item へ向くエッジの両方を消す（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md) R-2）。
+- **R-9 関係エッジ** — issue / PR の本文を埋め込んだ配信では、その本文（`## Related Issues` と、ほかの issue / PR への参照）から関係エッジを作り直す。メタデータだけの配信ではエッジに触れない。削除の配信では、その item から出るエッジとその item へ向くエッジの両方を消す（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md) R-2・R-8）。
 
 ## 適用範囲
 

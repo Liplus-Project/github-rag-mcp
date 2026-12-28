@@ -148,7 +148,7 @@ bot (`sender.login` が `[bot]` で終わる) と trim 後 10 文字未満の bo
 | `cursor` | string | scan モード専用。前のページの `next_cursor` を、ほかは同じ条件のまま渡すと、次のページを読みます。読めない値と、`query` / `vector_ids` / `sort: "created_desc"` との併用はエラーになります。 |
 | `include_content` | boolean | 上位 doc 結果に本文を inline する (既定 `false`)。 |
 | `vector_ids` | string[] | 保存済み本文の取得。読み出す行の `vector_id`、1 回あたり最大 50 件。他モードより優先され、指定時は `query` / `sort` と全 filter が無視されます。下記「保存済み本文の取得」参照。 |
-| `graph_expand` | boolean | opt-in の GraphRAG 拡張（search モードのみ）。`true` のとき fusion 後の上位結果を seed に関係グラフ（D1 `doc_edges`。wiki の Decision-Structure ページ間の mention エッジと、Issue / PR 本文の `## Related Issues` 行から作る型付きエッジ。型は関係ラベル）を辿り、関連 wiki ページと Issue を `graph_hop` / `graph_from` 付きで別配列 `graph_results` として返す（下記「検索の 2 軸」参照）。既定 `false` は標準ハイブリッドの順位を保つ（グラフ未参照）。trace metadata は追加される。 |
+| `graph_expand` | boolean | opt-in の GraphRAG 拡張（search モードのみ）。`true` のとき fusion 後の上位結果を seed に関係グラフ（D1 `doc_edges`。wiki の Decision-Structure ページ間の mention エッジと、Issue / PR 本文の `## Related Issues` 行から作る型付きエッジ。型は関係ラベル）を辿り、関連 wiki ページと Issue を `graph_hop` / `graph_from` 付きで別配列 `graph_results` として返す（下記「検索の 2 軸」参照）。既定 `false` は標準ハイブリッドの順位を保つ（グラフを辿らない）。trace metadata は追加される。 |
 | `graph_hops` | number | `graph_expand` のグラフ探索深度（1 または 2、既定 1）。`graph_expand` が `false` のときは無視。 |
 | `use_memory` | boolean | 既定 false。true は最大200 graph 候補を同 hop 内で learned strength 順にしてから返却上限へ絞る。keyword の score/rank は維持。 |
 
@@ -232,6 +232,8 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 `graph_results` は `graph_expand: true` のときだけ現れ、既定の応答にはフィールド自体がありません。各要素は識別情報に加えて `graph_hop`（seed からの距離）と `graph_from`（どの seed から辿り着いたか。Issue / PR なら `owner/repo#n`、wiki ページなら slug）を持ち、スコア系フィールドは意図的に持ちません。関係グラフにエッジ重みが無いため、スコアが無いことは 0 点ではないからです。以前は関係性由来の候補が `score: 0` の行として `results` に混ざっており、ランカーが 0 と評価した候補と区別できませんでした。Issue / PR の行は GitHub の `url` と保存済みのタイトル（無ければ `owner/repo#n`）を持ちます。`record_outcome confirmed` は、検証できた経路ならどちらの由来のエッジも強化します。リポジトリをまたぐ関係も対象です。
 
 消費側の triage 指針は、**両軸に出現＝独立した二経路の一致で最優先**、キーワードのみ＝語の一致、関係性のみ＝語彙は一致しないが構造的に近い、です。
+
+2 つの軸とは別に、search モードは既定で `cited_results` を返します（`fusion: "sparse_only"` のときを除く）。上位の Issue / PR 5 件が本文で引用している Issue / PR のうち、`results` に無いものを 5 件までです。順位は `top_k` で切る前のものを使うので、引用している側が `results` に無いこともあります。各要素は `repo`、`number`、`title`、`type`、`url`、`updated_at`、`cited_by`（引用している Issue / PR。`owner/repo#n`）を持ち、スコアと `source_id` は持ちません。
 
 #### 使用例
 

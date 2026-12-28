@@ -103,7 +103,8 @@ export async function rememberResult(env: Env, payload: any, request: unknown) {
     }
     const unique = new Map<string, SavedSource>();
     for (const { source } of entries) { const old = unique.get(source.source_id); if (old) { old.axes = [...new Set([...old.axes, ...source.axes])]; if (source.path.length) old.path = source.path; } else unique.set(source.source_id, source); }
-    const { results, graph_results, ...settings } = payload;
+    // `cited_results` is outside the trace: its rows are neither sources nor settings.
+    const { results, graph_results, cited_results, ...settings } = payload;
     const recording = { status: excluded.length ? (entries.length ? 'partial' : 'unresolved') : 'complete', recorded_sources: unique.size, excluded_sources: excluded.length, exclusions: excluded, excluded_graph_paths: graphExcluded.length, graph_exclusions: graphExcluded };
     if (!entries.length && excluded.length) return { ...payload, memory_recording: recording, memory_unavailable: true, memory_error: 'all_sources_unresolved', feedback_available: false };
     // Settings only contain retrieval controls/outcomes, not document text.

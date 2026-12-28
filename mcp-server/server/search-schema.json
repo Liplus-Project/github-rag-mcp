@@ -134,7 +134,7 @@
       },
       "graph_expand": {
         "default": false,
-        "description": "Opt-in GraphRAG expansion (search mode only). When true, after fusion the top results seed a traversal of the relationship graph (D1 doc_edges), which holds two edge sources: mention edges between wiki Decision-Structure pages (kind \"mention\"), and typed edges read from the \"## Related Issues\" lines of issue / PR bodies, whose kind is the line's relation label (similar, previously-solved, failed-approach, supersedes, depends-on). Related wiki pages and issues / PRs are returned in a separate graph_results array marked with graph_hop / graph_from (the seed it was reached from: owner/repo#n for an issue / PR, the page slug for a wiki page), each step's kind in graph_path — never mixed into results, and carrying no score. Default false preserves standard hybrid ranking (no graph read, no graph_results field).",
+        "description": "Opt-in GraphRAG expansion (search mode only). When true, after fusion the top results seed a traversal of the relationship graph (D1 doc_edges), which holds two edge sources: mention edges between wiki Decision-Structure pages (kind \"mention\"), and typed edges read from the \"## Related Issues\" lines of issue / PR bodies, whose kind is the line's relation label (similar, previously-solved, failed-approach, supersedes, depends-on). Related wiki pages and issues / PRs are returned in a separate graph_results array marked with graph_hop / graph_from (the seed it was reached from: owner/repo#n for an issue / PR, the page slug for a wiki page), each step's kind in graph_path — never mixed into results, and carrying no score. Default false preserves standard hybrid ranking (no graph traversal, no graph_results field).",
         "type": "boolean"
       },
       "use_memory": {
@@ -219,6 +219,52 @@
             "type": "string"
           },
           "additionalProperties": {}
+        }
+      },
+      "cited_results": {
+        "maxItems": 5,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "repo": {
+              "type": "string"
+            },
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            },
+            "cited_by": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "repo",
+            "number",
+            "title",
+            "type",
+            "url",
+            "updated_at",
+            "cited_by"
+          ],
+          "additionalProperties": false
         }
       },
       "trace_id": {

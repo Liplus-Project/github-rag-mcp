@@ -1,14 +1,15 @@
 /**
- * D1 graph layer — opt-in GraphRAG over wiki Decision Structure entries and the
- * `## Related Issues` sections of issue / PR bodies.
+ * D1 graph layer — wiki Decision Structure mentions, and the references issue / PR
+ * bodies make to other issues / PRs.
  *
  * Layer = L4 Operations (graph retrieval surface)
  *
- * Additive sibling of fts.ts (sparse / BM25) and Vectorize (dense). The default
- * retrieval path never touches this layer; it is consulted only when the `search`
- * tool is called with `graph_expand=true`.
+ * Additive sibling of fts.ts (sparse / BM25) and Vectorize (dense), with two readers:
+ * `queryNeighbors` runs only when the `search` tool is called with `graph_expand=true`
+ * and never follows a `cites` edge; `queryCitedItems` reads one step of the outbound
+ * issue / PR edges for `cited_results` (issue #404).
  *
- * Two edge sources, two writers, disjoint source vector IDs:
+ * Two writers, disjoint source vector IDs:
  *
  * - Wiki mention edges (`indexWikiEdges`): when page A's content mentions page B's
  *   slug, an A→B "mention" edge is recorded. Both endpoints are wiki vector IDs
@@ -17,7 +18,8 @@
  * - Related-issue edges (`indexIssueEdges`, issue #305): each
  *   `- <relation>: [owner/repo]#<n> — ...` line under an issue / PR body's
  *   `## Related Issues` heading becomes a typed edge whose `edge_kind` is the
- *   relation label. Both endpoints are issue / PR vector IDs (vectorId()).
+ *   relation label. Every other issue / PR the body refers to becomes a `cites` edge
+ *   (issue #404). Both endpoints are issue / PR vector IDs (vectorId()).
  *
  * Every dst vector ID is computed, never looked up, so an edge may dangle at a
  * not-yet-indexed target. Extraction is exact string matching on both sources —
@@ -33,7 +35,7 @@ import { vectorId, wikiDocVectorId } from "./pipeline/vector-id.js";
 export interface DocEdge {
   dstVectorId: string;
   dstSlug: string;
-  /** "mention" for wiki edges; a `RELATED_ISSUE_RELATIONS` label for issue edges. */
+  /** "mention" for wiki edges; a `RELATED_ISSUE_RELATIONS` label or `CITES` for issue edges. */
   edgeKind: string;
 }
 
@@ -118,21 +120,19 @@ export async function upsertEdges(
   edges: DocEdge[],
 ): Promise<void> {
   const now = new Date().toISOString();
-  const stmts: D1PreparedStatement[] = [
+  // One insert however many edges there are: a body can cite hundreds of items.
+  await db.batch([
     db.prepare(`DELETE FROM doc_edges WHERE src_vector_id = ?`).bind(srcVectorId),
-  ];
-  for (const e of edges) {
-    stmts.push(
-      db
-        .prepare(
-          `INSERT OR REPLACE INTO doc_edges
-             (src_vector_id, dst_vector_id, repo, src_slug, dst_slug, edge_kind, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(srcVectorId, e.dstVectorId, repo, srcSlug, e.dstSlug, e.edgeKind, now),
-    );
-  }
-  await db.batch(stmts);
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO doc_edges
+           (src_vector_id, dst_vector_id, repo, src_slug, dst_slug, edge_kind, updated_at)
+         SELECT ?, json_extract(value, '$.dstVectorId'), ?, ?,
+                json_extract(value, '$.dstSlug'), json_extract(value, '$.edgeKind'), ?
+           FROM json_each(?)`,
+      )
+      .bind(srcVectorId, repo, srcSlug, now, JSON.stringify(edges)),
+  ]);
 }
 
 /**
@@ -330,11 +330,102 @@ export async function extractRelatedIssueEdges(
   return edges;
 }
 
+/** Edge kind of a reference in a body that no `## Related Issues` line types. */
+export const CITES = "cites";
+
+// Fences as `parseCitedIssues` reads them: also inside a list item or a quote.
+const CITE_FENCE_OPEN = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?=[^`]*$)|~{3,})/;
+const CITE_FENCE_CLOSE = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
+const BLOCK_START = /^[ \t>]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|\|)/;
+const CODE_SPAN = /(?<![`\\])(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g;
+const MARKDOWN_LINK = /\[[^\[\]\n]{0,300}\]\([ \t]*<?([^()\s<>]*)[^()\n]{0,300}\)/g;
+const HTML_LINK = /<a\s[^>]{0,300}?href=["']([^"'>]*)["'][^>]{0,300}>[\s\S]{0,300}?<\/a>/gi;
+const ITEM_URL = /^https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/(?:issues|pull)\/([1-9]\d*)(?!\w)/;
+// Tried in order at each position: an issue / PR URL with its tail, any other URL (so
+// that nothing inside it is read), `<owner/repo>#<n>`, `#<n>`.
+const CITATION =
+  /https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/(?:issues|pull)\/([1-9]\d*)(?!\w)(?:[/?#][\w/?#=&%.~-]*)?|https?:\/\/[\w\-.~:/?#@!$&'*+,;=%]+|(?<![\w./-])([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#([1-9]\d*)(?!\w)|(?<![\w/&#])#([1-9]\d*)(?!\w)/g;
+
 /**
- * Replace the outbound related-issue edges of one issue / PR with what its
+ * Issues / PRs an issue / PR body refers to, each once, in order of appearance:
+ * `#<n>`, `<owner/repo>#<n>` and GitHub issue / PR URLs (issue #404).
+ *
+ * Fenced code and inline code are not read. Of a link, the destination is read and the
+ * text is not: `[#12](https://github.com/a/b/issues/12)` names `a/b#12` only. The
+ * repository name and a self-reference are treated as in `parseRelatedIssues`.
+ */
+export function parseCitedIssues(
+  repo: string,
+  number: number,
+  body: string | null | undefined,
+): { repo: string; number: number }[] {
+  if (!body) return [];
+  // A code span does not cross a block boundary, so an unpaired backtick is
+  // matched within its own paragraph or list item only.
+  const blocks: string[] = [""];
+  let fence: string | null = null;
+  for (const line of body.split(/\r?\n/)) {
+    if (fence !== null) {
+      const close = CITE_FENCE_CLOSE.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      continue;
+    }
+    const open = CITE_FENCE_OPEN.exec(line);
+    if (open) {
+      fence = open[1];
+      blocks.push("");
+      continue;
+    }
+    if (BLOCK_START.test(line)) blocks.push("");
+    blocks[blocks.length - 1] += `${line}\n`;
+  }
+
+  const linkTarget = (_link: string, url: string) => (ITEM_URL.test(url) ? ` ${url} ` : " ");
+  const out = new Map<string, { repo: string; number: number }>();
+  for (const block of blocks) {
+    const text = block
+      .replace(CODE_SPAN, " ")
+      .replace(HTML_LINK, linkTarget)
+      .replace(MARKDOWN_LINK, linkTarget);
+    for (const m of text.matchAll(CITATION)) {
+      const digits = m[2] ?? m[4] ?? m[5];
+      if (digits === undefined) continue; // some other URL
+      const written = m[1] ?? m[3];
+      const dstRepo =
+        written === undefined || written.toLowerCase() === repo.toLowerCase() ? repo : written;
+      const dstNumber = Number(digits);
+      if (!Number.isSafeInteger(dstNumber)) continue;
+      if (dstRepo === repo && dstNumber === number) continue;
+      out.set(issueSlug(dstRepo, dstNumber), { repo: dstRepo, number: dstNumber });
+    }
+  }
+  return [...out.values()];
+}
+
+/**
+ * Every outbound edge of an issue / PR body: the typed `## Related Issues` edges, then
+ * a `cites` edge for each other target. One target carries one edge, the typed one.
+ */
+export async function extractIssueEdges(
+  repo: string,
+  number: number,
+  body: string | null | undefined,
+): Promise<DocEdge[]> {
+  const edges = await extractRelatedIssueEdges(repo, number, body);
+  const typed = new Set(edges.map((e) => e.dstVectorId));
+  for (const ref of parseCitedIssues(repo, number, body)) {
+    const dstVectorId = await vectorId(ref.repo, ref.number);
+    if (typed.has(dstVectorId)) continue;
+    edges.push({ dstVectorId, dstSlug: issueSlug(ref.repo, ref.number), edgeKind: CITES });
+  }
+  return edges;
+}
+
+/**
+ * Replace the outbound edges of one issue / PR with what its
  * current body declares. Delete-then-insert on the source vector ID, so a body
- * edit that drops or changes a line tears down the old edge, and a body with no
- * section leaves the issue with no outbound edge.
+ * edit that drops or changes a reference tears down the old edge, and a body with no
+ * reference leaves the issue with no outbound edge.
  *
  * Called by the issue / PR ingest paths (cron poller and webhook) after the body
  * was embedded. The edge row's `repo` is the source issue's repository, also for
@@ -346,7 +437,7 @@ export async function indexIssueEdges(
   number: number,
   body: string | null | undefined,
 ): Promise<number> {
-  const edges = await extractRelatedIssueEdges(repo, number, body);
+  const edges = await extractIssueEdges(repo, number, body);
   await upsertEdges(db, await vectorId(repo, number), repo, issueSlug(repo, number), edges);
   return edges.length;
 }
@@ -361,7 +452,7 @@ export interface IssueEdgeBackfillResult {
   edgesWritten: number;
   /**
    * Items left untouched because the stored text was cut at the embedding input
-   * cap: a `## Related Issues` section past the cut is not in the index, and the
+   * cap: whatever the body refers to past the cut is not in the index, and the
    * delete-then-insert would tear down edges the live path wrote from the full body.
    */
   truncatedSkipped: number;
@@ -370,10 +461,10 @@ export interface IssueEdgeBackfillResult {
 }
 
 /**
- * Rebuild related-issue edges for one batch of a repository's already-indexed
+ * Rebuild the outbound edges for one batch of a repository's already-indexed
  * issues / PRs from the body text the index stores (no GitHub refetch). Items
- * indexed before issue #305 carry no edges until their body next changes; this
- * fills them in.
+ * indexed before an edge kind existed carry none of it until their body next
+ * changes; this fills them in.
  *
  * Progress is a plain `search_docs.rowid` cursor, so the walk is resumable and
  * restartable: the per-item write is the same delete-then-insert the live paths
@@ -483,8 +574,9 @@ export async function deleteEdgesForVector(
 
 /**
  * Traverse up to `hops` (1–2) neighbors of the seed vector IDs via a recursive CTE.
- * Edges are followed in both directions. Returns neighbors NOT in the seed set,
- * each with its shortest hop distance and one originating seed.
+ * Edges are followed in both directions, `cites` edges not at all (issue #404).
+ * Returns neighbors NOT in the seed set, each with its shortest hop distance and one
+ * originating seed.
  */
 export async function queryNeighbors(
   db: D1Database,
@@ -513,7 +605,7 @@ export async function queryNeighbors(
         FROM doc_edges e
         JOIN reach r
           ON (e.src_vector_id = r.id OR e.dst_vector_id = r.id)
-       WHERE r.depth < ? ${repoFilter}
+       WHERE r.depth < ? AND e.edge_kind <> '${CITES}' ${repoFilter}
     )
     SELECT id, MIN(depth) AS hop, origin, path, nodes
       FROM reach
@@ -544,6 +636,113 @@ export async function queryNeighbors(
       pathNodes: JSON.parse(r.nodes),
     }))
     .filter((n) => n.vectorId.length > 0 && !seedSet.has(n.vectorId));
+}
+
+/** Best-ranked issues / PRs whose references `cited_results` is built from. */
+export const CITING_ITEMS_MAX = 5;
+
+/** What `queryCitedItems` reads of a ranked row. */
+interface CitationRow {
+  type: string;
+  repo: string;
+  number: number;
+}
+
+/** One `cited_results` row (issue #404). It has no score to carry. */
+export interface CitedItem {
+  repo: string;
+  number: number;
+  /** `owner/repo#n`; the caller replaces it with the stored title. */
+  title: string;
+  type: string;
+  url: string;
+  updated_at: string;
+  /** The citing items as `owner/repo#n`, in rank order. */
+  cited_by: string[];
+}
+
+/**
+ * Indexed issues / PRs that the best-ranked issues / PRs cite, for `cited_results`.
+ *
+ * `candidates` is the ranked list before the `top_k` trim. Its first `CITING_ITEMS_MAX`
+ * issues / PRs are the starting points, a comment or review standing for its issue / PR
+ * and any other row passed over; the outbound typed and `cites` edges are followed one
+ * step. An item one of the `returned` rows stands for is left out. Ordered by the summed
+ * score of the starting points citing it, ties by the best-ranked one. The scores must
+ * all come from one ranker. One D1 query, none without a starting point.
+ */
+export async function queryCitedItems(
+  db: D1Database,
+  candidates: (CitationRow & { score: number })[],
+  returned: CitationRow[],
+  limit: number,
+): Promise<CitedItem[]> {
+  const isItemRow = (r: CitationRow) =>
+    (r.type === "issue" || r.type === "pull_request" || ITEM_CHILD_TYPES.has(r.type)) &&
+    r.repo !== "" &&
+    r.number > 0;
+  const inResults = new Set(returned.filter(isItemRow).map((r) => issueSlug(r.repo, r.number)));
+  // Insertion order is rank order, which is what `cited_by` and the tie-break use.
+  const citing = new Map<string, { slug: string; score: number }>();
+  for (const r of candidates.filter(isItemRow)) {
+    if (citing.size === CITING_ITEMS_MAX) break;
+    const id = await vectorId(r.repo, r.number);
+    if (!citing.has(id)) citing.set(id, { slug: issueSlug(r.repo, r.number), score: r.score });
+  }
+  if (citing.size === 0) return [];
+
+  const kinds = [CITES, ...RELATED_ISSUE_RELATIONS];
+  const marks = (xs: unknown[]) => xs.map(() => "?").join(", ");
+  const rows =
+    (
+      await db
+        .prepare(
+          `SELECT e.src_vector_id AS src, d.repo, d.number, d.type, d.updated_at
+             FROM doc_edges e
+             JOIN search_docs d ON d.vector_id = e.dst_vector_id
+            WHERE e.src_vector_id IN (${marks([...citing])})
+              AND e.edge_kind IN (${marks(kinds)})`,
+        )
+        .bind(...citing.keys(), ...kinds)
+        .all<{ src: string; repo: string; number: number; type: string; updated_at: string }>()
+    ).results ?? [];
+
+  const found = new Map<string, { item: CitedItem; score: number; rank: number }>();
+  for (const [rank, [src, from]] of [...citing].entries()) {
+    for (const row of rows) {
+      if (row.src !== src) continue;
+      const repo = String(row.repo);
+      const number = Number(row.number);
+      const slug = issueSlug(repo, number);
+      if (inResults.has(slug)) continue;
+      const known = found.get(slug);
+      if (known) {
+        known.score += from.score;
+        known.item.cited_by.push(from.slug);
+        continue;
+      }
+      found.set(slug, {
+        score: from.score,
+        rank,
+        item: {
+          repo,
+          number,
+          title: slug,
+          type: String(row.type),
+          url: `https://github.com/${repo}/issues/${number}`,
+          updated_at: String(row.updated_at ?? ""),
+          cited_by: [from.slug],
+        },
+      });
+    }
+  }
+  return [...found]
+    .sort(
+      ([aSlug, a], [bSlug, b]) =>
+        b.score - a.score || a.rank - b.rank || (aSlug < bSlug ? -1 : 1),
+    )
+    .slice(0, limit)
+    .map(([, f]) => f.item);
 }
 
 /**

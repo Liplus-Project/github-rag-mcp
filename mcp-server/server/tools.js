@@ -56,7 +56,9 @@ export const TOOLS = [
       "ordered by graph_hop ascending and carrying no score (the graph has no relevance value to report; " +
       "absence of a score is not a score of zero). Triage: appearing on BOTH axes is the strongest signal — " +
       "two independent paths agreed. Keyword axis only = the words matched. Relationship axis only = the " +
-      "vocabulary did not match but the entry is structurally adjacent to what did.",
+      "vocabulary did not match but the entry is structurally adjacent to what did. " +
+      "cited_results (search mode, except fusion: \"sparse_only\") lists up to 5 issues / PRs that the 5 best-ranked issues / PRs cite " +
+      "in their bodies and that are not in results; cited_by names the citing ones, which top_k may have cut from results. It carries no score and no source_id.",
     inputSchema: SEARCH_CONTRACT.inputSchema,
     outputSchema: SEARCH_CONTRACT.outputSchema,
     annotations: {

@@ -201,10 +201,11 @@ describe("backfillIssueEdges: related-issue edges for items indexed before #305 
 
   it("does not read the title line as the body", async () => {
     const repo = "t/backfill-issue-edges-title";
-    await indexItem(repo, 1, "## Related Issues\n\n- similar: #2");
-    // Title "## Related Issues" is the first line; the body starts after it with
-    // a bare list line, which is outside any section.
-    expect(await backfillIssueEdges(env.DB_FTS, repo, { maxChars: 8000 })).toMatchObject({ processed: 1, edgesWritten: 0 });
+    await indexItem(repo, 1, "## Related Issues #3\n\n- similar: #2");
+    // The title is a section heading naming #3; the body starts after it with a bare
+    // list line, which is outside any section and therefore only cites #2.
+    expect(await backfillIssueEdges(env.DB_FTS, repo, { maxChars: 8000 })).toMatchObject({ processed: 1, edgesWritten: 1 });
+    expect(await edgeRows(await vectorId(repo, 1))).toEqual([[`${repo}#2`, "cites"]]);
   });
 
   it("leaves a truncated item's edges alone instead of rebuilding them from a cut body", async () => {
