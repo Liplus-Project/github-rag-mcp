@@ -52,6 +52,6 @@ describe('all memory tools Worker / bridge contract', () => {
   it('leads the server instructions with when to search, leaving the recording protocol to the tool descriptions', () => {
     expect(MEMORY_INSTRUCTIONS.startsWith('Search here before relying on memory of past judgment. Search when:')).toBe(true);
     for (const moment of ['why something was decided or built', 'settled topic or design choice is being revisited', 'existing rule is challenged', 'before promoting an issue to ready', 'before asserting a past fact']) expect(MEMORY_INSTRUCTIONS).toContain(moment);
-    for (const protocolTerm of ['idempotency_key', 'record_outcome', 'memory_unavailable']) expect(MEMORY_INSTRUCTIONS).not.toContain(protocolTerm);
+    for (const protocolTerm of ['idempotency_key', 'record_source_use', 'record_outcome', 'memory_unavailable']) expect(MEMORY_INSTRUCTIONS).not.toContain(protocolTerm);
   });
 });
