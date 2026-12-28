@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { FETCH_CONTENT_MAX_CHARS, FETCH_MAX_VECTOR_IDS } from "./fetch.js";
 export const INCLUDE_CONTENT_MAX_DOCS = 5;
+/** Rows `cited_results` holds at most (issue #404). */
+export const CITED_RESULTS_MAX = 5;
 export const searchInputSchema = z.object({
         doc_context: z.enum(['prefix', 'matched']).optional().default('prefix').describe(
           'Document context. Default prefix preserves existing search. matched requires a nonempty query and type=doc or wiki_doc; scan and vector_ids are rejected. ' +
@@ -184,7 +186,7 @@ export const searchInputSchema = z.object({
               "array marked with graph_hop / graph_from (the seed it was reached from: owner/repo#n for an " +
               "issue / PR, the page slug for a wiki page), each step's kind in graph_path — never mixed " +
               "into results, and carrying no score. " +
-              "Default false preserves standard hybrid ranking (no graph read, " +
+              "Default false preserves standard hybrid ranking (no graph traversal, " +
               "no graph_results field).",
           ),
         use_memory: z.boolean().optional().default(false).describe("Order graph candidates within equal hops by your learned strength; keyword ranks and scores unchanged."),
@@ -200,5 +202,6 @@ export const searchInputSchema = z.object({
       });
 const exclusion = z.object({ location: z.string(), reason: z.string() });
 const literalQueryHint = z.object({ reason: z.literal('literal_query'), suggest: z.object({ fusion: z.literal('sparse_only') }), message: z.string() });
-export const searchOutputSchema = z.object({ count: z.number().int().nonnegative(), mode: z.enum(['search','scan','fetch']), hint: literalQueryHint.optional(), results: z.array(z.record(z.string(), z.unknown())).max(50), graph_results: z.array(z.record(z.string(), z.unknown())).max(30).optional(), trace_id: z.string().optional(), timestamp: z.string().optional(), memory_policy: z.record(z.string(), z.unknown()).optional(), memory_unavailable: z.boolean().optional(), memory_error: z.enum(['retrieval_incomplete', 'memory_save_failed', 'all_sources_unresolved']).optional(),
+const citedResult = z.object({ repo: z.string(), number: z.number().int().positive(), title: z.string(), type: z.string(), url: z.string(), updated_at: z.string(), cited_by: z.array(z.string()).min(1) });
+export const searchOutputSchema = z.object({ count: z.number().int().nonnegative(), mode: z.enum(['search','scan','fetch']), hint: literalQueryHint.optional(), results: z.array(z.record(z.string(), z.unknown())).max(50), graph_results: z.array(z.record(z.string(), z.unknown())).max(30).optional(), cited_results: z.array(citedResult).max(CITED_RESULTS_MAX).optional(), trace_id: z.string().optional(), timestamp: z.string().optional(), memory_policy: z.record(z.string(), z.unknown()).optional(), memory_unavailable: z.boolean().optional(), memory_error: z.enum(['retrieval_incomplete', 'memory_save_failed', 'all_sources_unresolved']).optional(),
   memory_recording: z.object({ status: z.enum(['complete', 'partial', 'unresolved']), recorded_sources: z.number().int().nonnegative(), excluded_sources: z.number().int().nonnegative(), exclusions: z.array(exclusion), excluded_graph_paths: z.number().int().nonnegative(), graph_exclusions: z.array(exclusion) }).optional(), feedback_available: z.boolean() }).passthrough();

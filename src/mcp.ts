@@ -36,7 +36,7 @@
 import { registerMemoryTools, rememberResult, memoryCall, hashReturnedContent, MEMORY_INSTRUCTIONS, MEMORY_RECORDING_PROTOCOL } from "./memory-api.js";
 import { getMcpAuthContext } from "agents/mcp/server";
 import { McpServer } from "@modelcontextprotocol/server";
-import { searchInputSchema, searchOutputSchema, INCLUDE_CONTENT_MAX_DOCS } from "./search-contract.js";
+import { searchInputSchema, searchOutputSchema, CITED_RESULTS_MAX, INCLUDE_CONTENT_MAX_DOCS } from "./search-contract.js";
 import { literalQueryHint } from "./literal-query.js";
 import type {
   Env,
@@ -54,7 +54,7 @@ import {
   type FtsFilter,
 } from "./fts.js";
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
-import { queryNeighbors, getDocsByVectorIds, graphSeeds, issueSlug, type GraphNeighbor } from "./graph.js";
+import { queryNeighbors, queryCitedItems, getDocsByVectorIds, graphSeeds, issueSlug, type CitedItem, type GraphNeighbor } from "./graph.js";
 import { encodeRepoPath } from "./github-path.js";
 import { decodeScanCursor, runScan, type ScanResult } from "./scan.js";
 import {
@@ -407,7 +407,9 @@ export function createRagMcpServer(env: Env): McpServer {
         "ordered by graph_hop ascending and carrying no score (the graph has no relevance value to report; " +
         "absence of a score is not a score of zero). Triage: appearing on BOTH axes is the strongest signal — " +
         "two independent paths agreed. Keyword axis only = the words matched. Relationship axis only = the " +
-        "vocabulary did not match but the entry is structurally adjacent to what did.",
+        "vocabulary did not match but the entry is structurally adjacent to what did.\n" +
+        "cited_results (search mode, except fusion: \"sparse_only\") lists up to 5 issues / PRs that the top 5 results cite in " +
+        "their bodies and that are not in results; cited_by names the results citing each. It carries no score and no source_id.",
       inputSchema: searchInputSchema,
       outputSchema: searchOutputSchema,
     },
@@ -1257,6 +1259,26 @@ export function createRagMcpServer(env: Env): McpServer {
         }
       }
 
+      // ── Sources the top results cite (issue #404) ────────────
+      // On by default, apart from both axes: nothing here changes `results`,
+      // `graph_results` or the saved trace. An exact-string search asks for the
+      // rows holding the string, so `sparse_only` gets none. Best-effort: on a
+      // failure the field is absent, since `[]` would claim nothing is cited.
+      let citedItems: CitedItem[] | undefined;
+      if (fusionMode !== "sparse_only") {
+        try {
+          const cited = await queryCitedItems(env.DB_FTS, items, CITED_RESULTS_MAX);
+          await Promise.all(
+            cited.map(async (c) => {
+              c.title = (await storedIssueTitle(store, c.repo, c.number)) ?? c.title;
+            }),
+          );
+          citedItems = cited;
+        } catch {
+          console.error("search: cited_results failed:");
+        }
+      }
+
       const hint = literalQueryHint(trimmedQuery, fusionExplicit);
       return {
         content: [
@@ -1308,6 +1330,7 @@ export function createRagMcpServer(env: Env): McpServer {
                 // `graph_hop` ascending; carries no ranker score because the
                 // axis has none to report.
                 ...(graphExpand ? { graph_results: graphItems } : {}),
+                ...(citedItems ? { cited_results: citedItems } : {}),
               }),
               null,
               2,

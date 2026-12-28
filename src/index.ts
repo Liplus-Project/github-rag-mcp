@@ -201,8 +201,8 @@ const innerHandler: ExportedHandler<Env> = {
     // refetch) and writes them to doc_edges. One-off after deploy; live indexing
     // keeps edges current thereafter.
     // POST /admin/backfill-edges?repo=owner/repo&kind=issue[&cursor=N][&limit=N]
-    // does the same for related-issue edges from the stored issue / PR bodies
-    // (issue #307), one batch per call: pass `nextCursor` back until `done`.
+    // does the same for the related-issue and cites edges from the stored issue / PR
+    // bodies (issues #307, #404), one batch per call: pass `nextCursor` back until `done`.
     if (request.method === "POST" && url.pathname === "/admin/backfill-edges") {
       const authHeader = request.headers.get("GITHUB_TOKEN");
       if (!authHeader || authHeader !== env.GITHUB_TOKEN) {

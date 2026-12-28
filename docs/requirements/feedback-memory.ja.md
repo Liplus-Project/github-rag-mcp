@@ -8,7 +8,7 @@
 
 ## 要求
 
-- **R-1 trace の保存** — 成功した `search`（search mode・スキャン・本文の取得・0 件）は、UTC の trace を保存してから `trace_id` と `feedback_available: true` を返す。各資料（`same_entity.others` を含む）に `source_id`、`provenance`、現在の `activation` を付ける。会話・資料の本文やタイトル・credential は保存しない。
+- **R-1 trace の保存** — 成功した `search`（search mode・スキャン・本文の取得・0 件）は、UTC の trace を保存してから `trace_id` と `feedback_available: true` を返す。各資料（`same_entity.others` を含む）に `source_id`、`provenance`、現在の `activation` を付ける。会話・資料の本文やタイトル・credential は保存しない。`cited_results` の要素は trace の資料に含めない（[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md) R-9）。
 - **R-2 利用者ごとの分離** — 記録の持ち主は、検証済みの OAuth props にある GitHub の数値ユーザー ID でサーバーが決める。同じ利用者のクライアント間で共有し、他の利用者の trace・confirmation には `unknown_trace` / `unknown_confirmation` を返す。
 - **R-3 履歴の読み出し** — `memory_history` は新しい trace から一覧を返し、`trace_id` を渡すとその trace の資料・利用段階・現在の activation・検索設定・記録の履歴を返す。どちらもページ単位で、全履歴を一度に読む手段は無い。
 - **R-4 利用段階の記録** — `record_source_use` は `selected` → `validated` → `used` の順に段階を記録する。1 回の呼び出しの全項目を 1 つの transaction で確かめ、1 つでも拒否なら何も残さない。同じ key・同じ内容の再送は同じ receipt を返し、同じ key で内容が違えば `idempotency_conflict` を返す。検索しただけでは `used` にならない。

@@ -23,7 +23,7 @@
 - Embedding and indexing: [[EN|requirements-embedding-and-indexing]] / [[JA|requirements-embedding-and-indexing.ja]]
 - Entity aggregation: [[EN|requirements-entity-aggregation]] / [[JA|requirements-entity-aggregation.ja]]
 - Search feedback memory: [[EN|requirements-feedback-memory]] / [[JA|requirements-feedback-memory.ja]]
-- Relationship graph (`graph_expand`): [[EN|requirements-graph-expansion]] / [[JA|requirements-graph-expansion.ja]]
+- Relationship graph (`graph_expand`, `cited_results`): [[EN|requirements-graph-expansion]] / [[JA|requirements-graph-expansion.ja]]
 - Search (`search` search mode): [[EN|requirements-hybrid-search]] / [[JA|requirements-hybrid-search.ja]]
 - Index repair (admin endpoints): [[EN|requirements-index-repair]] / [[JA|requirements-index-repair.ja]]
 - MCP surface (protocol revision and tool contract): [[EN|requirements-mcp-surface]] / [[JA|requirements-mcp-surface.ja]]
