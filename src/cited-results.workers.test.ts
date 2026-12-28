@@ -42,18 +42,26 @@ const edges = async (repo: string, number: number) =>
       .all<{ dst_slug: string; edge_kind: string }>()
   ).results.map((e) => `${e.edge_kind} ${e.dst_slug}`);
 
-interface Ranked { id: string; repo: string; type: string; number: number; comment_id?: number }
+interface Ranked {
+  id: string; repo: string; type: string; number: number;
+  comment_id?: number; doc_path?: string; file_path?: string; commit_sha?: string;
+}
 
 /** Search with the dense ranker returning `ranked` in order; collects the SQL sent. */
 async function search(
   ranked: Ranked[],
   args: Record<string, unknown> = {},
-  opts: { failCited?: boolean; principal?: number } = {},
+  opts: { failCited?: boolean; principal?: number; rerankScores?: number[] } = {},
 ) {
   const sql: string[] = [];
   const bindings = {
     ...env,
-    AI: { run: async () => ({ data: [[0.1]] }) },
+    AI: {
+      run: async (model: string) =>
+        model.includes("reranker")
+          ? { response: (opts.rerankScores ?? []).map((score, id) => ({ id, score })) }
+          : { data: [[0.1]] },
+    },
     VECTORIZE: {
       query: async () => ({
         matches: ranked.map(({ id, ...meta }, i) => ({ id, score: 1 - i / 100, metadata: { ...meta, updated_at: AT } })),
@@ -156,11 +164,11 @@ describe("queryCitedItems", () => {
     await item(repo, 3, "See #13 and #14.");
     for (const n of [11, 12, 13, 14]) await item(repo, n, "x");
     const rows = [row(repo, 1, 0.5), row(repo, 2, 0.3), row(repo, 3, 0.3)];
-    const found = await queryCitedItems(env.DB_FTS, rows, 5);
+    const found = await queryCitedItems(env.DB_FTS, rows, [], 5);
     expect(found.map((c) => [c.number, c.cited_by])).toEqual([
       [13, [`${repo}#2`, `${repo}#3`]], [11, [`${repo}#1`]], [12, [`${repo}#1`]], [14, [`${repo}#3`]],
     ]);
-    expect((await queryCitedItems(env.DB_FTS, rows, 2)).map((c) => c.number)).toEqual([13, 11]);
+    expect((await queryCitedItems(env.DB_FTS, rows, [], 2)).map((c) => c.number)).toEqual([13, 11]);
   });
 
   it("follows outbound references only, and not wiki mentions or targets that are not indexed", async () => {
@@ -171,18 +179,55 @@ describe("queryCitedItems", () => {
     await upsertEdges(env.DB_FTS, await wikiDocVectorId(repo, "a"), repo, "a", [
       { dstVectorId: await vectorId(repo, 3), dstSlug: "b", edgeKind: "mention" },
     ]);
-    const found = await queryCitedItems(env.DB_FTS, [row(repo, 1, 0.5), row(repo, 0, 0.4, "wiki_doc")], 5);
+    const found = await queryCitedItems(env.DB_FTS, [row(repo, 1, 0.5), row(repo, 0, 0.4, "wiki_doc")], [], 5);
     expect(found.map((c) => c.number)).toEqual([2]);
   });
 
-  it("starts from the first five rows only, and leaves out what any row stands for", async () => {
-    const repo = "t/cited-top5";
-    await item(repo, 1, "See #7, #8 and #20.");
-    await item(repo, 6, "See #21.");
-    for (const n of [7, 8, 20, 21]) await item(repo, n, "x");
-    const rows = [1, 2, 3, 4, 5, 6, 7].map((n) => row(repo, n, 0.1));
-    const found = await queryCitedItems(env.DB_FTS, [...rows, row(repo, 8, 0.1, "issue_comment")], 5);
-    expect(found.map((c) => c.number)).toEqual([20]);
+  it("starts from the five best-ranked issues / PRs, passing over other rows without counting them", async () => {
+    const repo = "t/cited-start";
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      await item(repo, n, `See #${n + 20}.`);
+      await item(repo, n + 20, "x");
+    }
+    const others = ["doc", "diff", "wiki_doc", "release", "doc"].map((type) => row(repo, 0, 0.9, type));
+    const found = await queryCitedItems(
+      env.DB_FTS,
+      [...others, row(repo, 1, 0.6, "issue_comment"), row(repo, 2, 0.5), others[0], ...[3, 4, 5, 6].map((n) => row(repo, n, 0.1))],
+      [],
+      10,
+    );
+    expect(found.map((c) => c.number)).toEqual([21, 22, 23, 24, 25]);
+  });
+
+  it("leaves out only what a returned row stands for", async () => {
+    const repo = "t/cited-returned";
+    await item(repo, 1, "See #2, #7 and #8.");
+    for (const n of [2, 7, 8]) await item(repo, n, "x");
+    const ranked = [row(repo, 1, 0.5), row(repo, 8, 0.4, "issue_comment"), row(repo, 2, 0.3)];
+    // #2 is ranked, a starting point even, but was cut from the results.
+    const found = await queryCitedItems(env.DB_FTS, ranked, ranked.slice(0, 2), 5);
+    expect(found.map((c) => c.number).sort()).toEqual([2, 7]);
+  });
+
+  it("looks up both tables by index", async () => {
+    const repo = "t/cited-plan";
+    let plan: string[] = [];
+    const db = {
+      prepare: (query: string) => ({
+        bind: (...values: string[]) => ({
+          all: async () => {
+            const res = await env.DB_FTS.prepare(`EXPLAIN QUERY PLAN ${query}`).bind(...values).all<{ detail: string }>();
+            plan = res.results.map((p) => p.detail);
+            return { results: [] };
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    await queryCitedItems(db, [row(repo, 1, 0.5), row(repo, 2, 0.4)], [], 5);
+    expect(plan).toEqual([
+      expect.stringMatching(/^SEARCH e USING INDEX .*\(src_vector_id=\?\)/),
+      expect.stringMatching(/^SEARCH d USING INDEX .*\(vector_id=\?\)/),
+    ]);
   });
 });
 
@@ -224,7 +269,35 @@ describe("cited_results in a search response", () => {
     expect(cited(found)).toEqual([[`${repo}#2`, [`${repo}#1`]]]);
   });
 
-  it("is empty without a query when no top result is an issue or PR", async () => {
+  it("starts below the docs and diffs that fill the top rows, and below top_k", async () => {
+    const repo = "t/cited-below";
+    await item(repo, 1, "See #3.");
+    await item(repo, 2, "See #1 and #4.");
+    for (const n of [3, 4]) await item(repo, n, "x");
+    const docs = [1, 2, 3, 4, 5, 6].map((n): Ranked => ({
+      id: `cited-below-${n}`, repo, number: 0, type: n % 2 ? "doc" : "diff",
+      ...(n % 2 ? { doc_path: `docs/${n}.md` } : { file_path: `src/${n}.ts`, commit_sha: "c" }),
+    }));
+    const { found } = await search([...docs, await issueHit(repo, 1), await issueHit(repo, 2)], { top_k: 2 });
+    expect(found.results.map((r: any) => r.type)).toEqual(["doc", "diff"]);
+    // #1 is a starting point and is cited by #2; neither is in results, so it comes back.
+    expect(cited(found)).toEqual([[`${repo}#3`, [`${repo}#1`]], [`${repo}#1`, [`${repo}#2`]], [`${repo}#4`, [`${repo}#2`]]]);
+  });
+
+  it("orders by the rerank score when the reranker ran, and by the fused score when it did not", async () => {
+    const repo = "t/cited-rerank";
+    for (const n of [1, 2, 3]) await item(repo, n, `See #${n === 1 ? 11 : 12}.`);
+    for (const n of [11, 12]) await item(repo, n, "x");
+    const hits = [await issueHit(repo, 1), await issueHit(repo, 2), await issueHit(repo, 3)];
+    // Fused: two nearly equal scores outweigh one. Reranked: #1 alone outweighs both.
+    expect(cited((await search(hits)).found).map(([slug]: [string]) => slug)).toEqual([`${repo}#12`, `${repo}#11`]);
+    const rerankScores = [0.9, 0.2, 0.1];
+    const { found } = await search(hits, { rerank: true }, { rerankScores });
+    expect(found.rerank_applied).toBe(true);
+    expect(cited(found).map(([slug]: [string]) => slug)).toEqual([`${repo}#11`, `${repo}#12`]);
+  });
+
+  it("is empty without a query when no candidate is an issue or PR", async () => {
     const { found, sql } = await search([{ id: "d:cited-none", repo: "t/cited-none", type: "doc", number: 0 }]);
     expect(found.cited_results).toEqual([]);
     expect(sql.some((q) => q.includes("doc_edges"))).toBe(false);

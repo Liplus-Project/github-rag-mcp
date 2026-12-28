@@ -638,8 +638,15 @@ export async function queryNeighbors(
     .filter((n) => n.vectorId.length > 0 && !seedSet.has(n.vectorId));
 }
 
-/** Leading result rows whose references `cited_results` is built from. */
-export const CITING_RESULTS_MAX = 5;
+/** Best-ranked issues / PRs whose references `cited_results` is built from. */
+export const CITING_ITEMS_MAX = 5;
+
+/** What `queryCitedItems` reads of a ranked row. */
+interface CitationRow {
+  type: string;
+  repo: string;
+  number: number;
+}
 
 /** One `cited_results` row (issue #404). It has no score to carry. */
 export interface CitedItem {
@@ -650,32 +657,35 @@ export interface CitedItem {
   type: string;
   url: string;
   updated_at: string;
-  /** The citing items as `owner/repo#n`, in result order. */
+  /** The citing items as `owner/repo#n`, in rank order. */
   cited_by: string[];
 }
 
 /**
- * Indexed issues / PRs that the leading result rows cite, for `cited_results`.
+ * Indexed issues / PRs that the best-ranked issues / PRs cite, for `cited_results`.
  *
- * `results` is the whole ranked result list. Its first `CITING_RESULTS_MAX` rows are the
- * starting points, a comment or review standing for its issue / PR; the outbound typed
- * and `cites` edges are followed one step. An item any result row stands for is left
- * out. Ordered by the summed score of the rows citing it, ties by the best-ranked one.
- * One D1 query, none when no starting point is an issue / PR.
+ * `candidates` is the ranked list before the `top_k` trim. Its first `CITING_ITEMS_MAX`
+ * issues / PRs are the starting points, a comment or review standing for its issue / PR
+ * and any other row passed over; the outbound typed and `cites` edges are followed one
+ * step. An item one of the `returned` rows stands for is left out. Ordered by the summed
+ * score of the starting points citing it, ties by the best-ranked one. The scores must
+ * all come from one ranker. One D1 query, none without a starting point.
  */
 export async function queryCitedItems(
   db: D1Database,
-  results: { type: string; repo: string; number: number; score: number }[],
+  candidates: (CitationRow & { score: number })[],
+  returned: CitationRow[],
   limit: number,
 ): Promise<CitedItem[]> {
-  const isItemRow = (r: { type: string; repo: string; number: number }) =>
+  const isItemRow = (r: CitationRow) =>
     (r.type === "issue" || r.type === "pull_request" || ITEM_CHILD_TYPES.has(r.type)) &&
     r.repo !== "" &&
     r.number > 0;
-  const inResults = new Set(results.filter(isItemRow).map((r) => issueSlug(r.repo, r.number)));
-  // Insertion order is result order, which is what `cited_by` and the tie-break use.
+  const inResults = new Set(returned.filter(isItemRow).map((r) => issueSlug(r.repo, r.number)));
+  // Insertion order is rank order, which is what `cited_by` and the tie-break use.
   const citing = new Map<string, { slug: string; score: number }>();
-  for (const r of results.slice(0, CITING_RESULTS_MAX).filter(isItemRow)) {
+  for (const r of candidates.filter(isItemRow)) {
+    if (citing.size === CITING_ITEMS_MAX) break;
     const id = await vectorId(r.repo, r.number);
     if (!citing.has(id)) citing.set(id, { slug: issueSlug(r.repo, r.number), score: r.score });
   }

@@ -233,7 +233,7 @@ Search mode reports two axes separately and never fuses them into one ranking.
 
 Triage for the consumer: appearing on **both** axes is the strongest signal — two independent paths agreed. Keyword axis only = the words matched. Relationship axis only = the vocabulary did not match, but the entry is structurally adjacent to what did.
 
-Apart from both axes, search mode returns `cited_results` by default (not with `fusion: "sparse_only"`): up to 5 issues / PRs that the top 5 results cite in their bodies and that are not in `results`. Each carries `repo`, `number`, `title`, `type`, `url`, `updated_at` and `cited_by` (the citing items as `owner/repo#n`). They carry no score and no `source_id`.
+Apart from both axes, search mode returns `cited_results` by default (not with `fusion: "sparse_only"`): up to 5 issues / PRs that the 5 best-ranked issues / PRs cite in their bodies and that are not in `results`. The ranking is read before `top_k` cuts it, so a citing item may itself be absent from `results`. Each carries `repo`, `number`, `title`, `type`, `url`, `updated_at` and `cited_by` (the citing items as `owner/repo#n`). They carry no score and no `source_id`.
 
 #### Examples
 

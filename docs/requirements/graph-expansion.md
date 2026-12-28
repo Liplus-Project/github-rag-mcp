@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Pull back structurally close judgments even when no terms match — mentions between Wiki decision records, and relations written under an issue / PR's `## Related Issues` — on an axis separate from keyword search. Hand back, with every ordinary search, the sources its top results cite: each new issue / PR that cites a past one adds a way to reach it, with nothing asked of the caller.
+Pull back structurally close judgments even when no terms match — mentions between Wiki decision records, and relations written under an issue / PR's `## Related Issues` — on an axis separate from keyword search. Hand back, with every ordinary search, the sources its best-ranked issues / PRs cite: each new issue / PR that cites a past one adds a way to reach it, with nothing asked of the caller.
 
 ## Requirements
 
@@ -22,11 +22,11 @@ Pull back structurally close judgments even when no terms match — mentions bet
   - Code fences (also inside a list item or a quote) and inline code are not read. Of a link, the destination is read and the text is not. Numbers inside other URLs, or run together with a word, are not references.
   - One target has one edge: a target with a relation edge gets no `cites` edge.
   - `graph_expand` never follows a `cites` edge, so `graph_results` and the paths feedback can reinforce are the same with and without them.
-- **R-9 Cited sources** — Search mode returns `cited_results` by default: up to 5 issues / PRs that the top results cite.
-  - The starting points are the first 5 rows of `results`; a comment or review row stands for its issue / PR. From each, the outbound relation and `cites` edges are followed one step. The reverse direction is not used.
-  - A target that is not indexed, or that some row of `results` stands for, is left out. The order is the sum of the `score` of the starting points citing it, descending; ties go to the one cited by the higher-ranked result.
+- **R-9 Cited sources** — Search mode returns `cited_results` by default: up to 5 issues / PRs that the best-ranked issues / PRs cite.
+  - The starting points are the first 5 issues / PRs of the whole ranking, before `top_k` cuts it; a comment or review row stands for its issue / PR. Repository doc, Wiki, diff and release rows are passed over without counting. An issue / PR that `top_k` cut from `results` can be a starting point. From each, the outbound relation and `cites` edges are followed one step. The reverse direction is not used.
+  - A target that is not indexed, or that some row of `results` stands for, is left out; an item that was only ranked, and not returned, is not. The order is the sum of the scores of the starting points citing it, descending; ties go to the one cited by the higher-ranked starting point. The score is the rerank score when the reranker was applied (a row it did not score counts 0) and the fused score otherwise, never both in one search.
   - Each entry carries `repo`, `number`, `title` and `url` (as in R-6), `type`, `updated_at` and `cited_by` (the citing items as `owner/repo#n`), and no score.
-  - Filters such as `repo` pick the results it starts from; as in `graph_results`, a cited item is not filtered itself.
+  - Filters such as `repo` pick the candidates it starts from; as in `graph_results`, a cited item is not filtered itself.
   - `fusion: "sparse_only"`, scan and fetch do not return the field. When it cannot be built the search still succeeds and the field is absent; `[]` means nothing was found.
   - It changes neither `results` nor `graph_results`, and its entries are not saved in the trace, so they have no `source_id`.
   - It costs one D1 query per search, and one structured-store read per entry for the title.
@@ -49,7 +49,7 @@ Pull back structurally close judgments even when no terms match — mentions bet
 - **R-6** — Issue / PR entries carry an openable URL and `owner/repo#n`; Wiki entries carry URL, path and title. An entry without a path takes the vector ID as its title.
 - **R-7** — Issue and PR bodies yield their relation edges across batches; other row types are not read; the title line is not read as body; a truncated item's existing edges stay; a second run yields the same edges. The Wiki rebuild restores missing edges and drops ones the body does not state, keeps an edge to a page not indexed while the body mentions it, leaves a long page whose text was cut alone, calls neither GitHub nor the model, and touches no other repository.
 - **R-8** — Each written form yields one edge per target, and the exclusions yield none. A target with a relation edge keeps only that one. Editing the body, deleting the target and rebuilding (R-7) act on `cites` edges as on relation edges. With `cites` edges in the table, traversal reaches the same items over the same paths as without them.
-- **R-9** — An ordinary search returns the entries in the stated order with the stated fields, from both edge kinds and across repositories, with one read of the edge table. `results`, `graph_results` and the saved trace equal those of the same search without `cites` edges. A failed read leaves the search and its trace intact.
+- **R-9** — An ordinary search returns the entries in the stated order with the stated fields, from both edge kinds and across repositories, with one read of the edge table. Docs and diffs filling the top rows do not reduce the starting points, and one below `top_k` counts. The read looks up both tables by index. `results`, `graph_results` and the saved trace equal those of the same search without `cites` edges. A failed read leaves the search and its trace intact.
   - Measured in production after the edges are rebuilt: over the 160 questions of [#404](https://github.com/Liplus-Project/github-rag-mcp/issues/404), the share of sources found is higher with the entries than with the top 10 results alone.
 
 ## Verification

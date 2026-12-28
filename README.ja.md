@@ -233,7 +233,7 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 
 消費側の triage 指針は、**両軸に出現＝独立した二経路の一致で最優先**、キーワードのみ＝語の一致、関係性のみ＝語彙は一致しないが構造的に近い、です。
 
-2 つの軸とは別に、search モードは既定で `cited_results` を返します（`fusion: "sparse_only"` のときを除く）。上位 5 件が本文で引用している Issue / PR のうち、`results` に無いものを 5 件までです。各要素は `repo`、`number`、`title`、`type`、`url`、`updated_at`、`cited_by`（引用している Issue / PR。`owner/repo#n`）を持ち、スコアと `source_id` は持ちません。
+2 つの軸とは別に、search モードは既定で `cited_results` を返します（`fusion: "sparse_only"` のときを除く）。上位の Issue / PR 5 件が本文で引用している Issue / PR のうち、`results` に無いものを 5 件までです。順位は `top_k` で切る前のものを使うので、引用している側が `results` に無いこともあります。各要素は `repo`、`number`、`title`、`type`、`url`、`updated_at`、`cited_by`（引用している Issue / PR。`owner/repo#n`）を持ち、スコアと `source_id` は持ちません。
 
 #### 使用例
 

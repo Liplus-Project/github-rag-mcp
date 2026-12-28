@@ -408,8 +408,8 @@ export function createRagMcpServer(env: Env): McpServer {
         "absence of a score is not a score of zero). Triage: appearing on BOTH axes is the strongest signal — " +
         "two independent paths agreed. Keyword axis only = the words matched. Relationship axis only = the " +
         "vocabulary did not match but the entry is structurally adjacent to what did.\n" +
-        "cited_results (search mode, except fusion: \"sparse_only\") lists up to 5 issues / PRs that the top 5 results cite in " +
-        "their bodies and that are not in results; cited_by names the results citing each. It carries no score and no source_id.",
+        "cited_results (search mode, except fusion: \"sparse_only\") lists up to 5 issues / PRs that the 5 best-ranked issues / PRs cite " +
+        "in their bodies and that are not in results; cited_by names the citing ones, which top_k may have cut from results. It carries no score and no source_id.",
       inputSchema: searchInputSchema,
       outputSchema: searchOutputSchema,
     },
@@ -1259,7 +1259,7 @@ export function createRagMcpServer(env: Env): McpServer {
         }
       }
 
-      // ── Sources the top results cite (issue #404) ────────────
+      // ── Sources the best-ranked issues / PRs cite (issue #404) ────────────
       // On by default, apart from both axes: nothing here changes `results`,
       // `graph_results` or the saved trace. An exact-string search asks for the
       // rows holding the string, so `sparse_only` gets none. Best-effort: on a
@@ -1267,7 +1267,13 @@ export function createRagMcpServer(env: Env): McpServer {
       let citedItems: CitedItem[] | undefined;
       if (fusionMode !== "sparse_only") {
         try {
-          const cited = await queryCitedItems(env.DB_FTS, items, CITED_RESULTS_MAX);
+          // One ranker's scores per search: with the reranker applied, a row it
+          // did not score adds nothing.
+          const candidates = groups.map(({ representative: f }) => ({
+            ...resolveRow(payload.get(f.vectorId)),
+            score: rerankApplied ? rerankScores.get(f.vectorId) ?? 0 : f.fusedScore,
+          }));
+          const cited = await queryCitedItems(env.DB_FTS, candidates, items, CITED_RESULTS_MAX);
           await Promise.all(
             cited.map(async (c) => {
               c.title = (await storedIssueTitle(store, c.repo, c.number)) ?? c.title;
