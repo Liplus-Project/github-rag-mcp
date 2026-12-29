@@ -711,8 +711,8 @@ describe("scan mode: document and release links", () => {
     });
 
     expect(out.rows.map((row) => [row.doc_path, row.url])).toEqual([
-      ["docs/a b/50%20#1?.md", `https://github.com/${REPO}/blob/main/docs/a%20b/50%2520%231%3F.md`],
-      ["docs/plain.md", `https://github.com/${REPO}/blob/main/docs/plain.md`],
+      ["docs/a b/50%20#1?.md", `https://github.com/${REPO}/blob/HEAD/docs/a%20b/50%2520%231%3F.md`],
+      ["docs/plain.md", `https://github.com/${REPO}/blob/HEAD/docs/plain.md`],
     ]);
   });
 

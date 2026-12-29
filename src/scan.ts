@@ -409,7 +409,7 @@ export async function runScan(
       labels: [],
       milestone: "",
       assignees: [],
-      url: `https://github.com/${d.repo}/blob/main/${encodeRepoPath(d.path)}`,
+      url: `https://github.com/${d.repo}/blob/HEAD/${encodeRepoPath(d.path)}`,
       updated_at: d.updatedAt,
       created_at: d.updatedAt,
       doc_path: d.path,
