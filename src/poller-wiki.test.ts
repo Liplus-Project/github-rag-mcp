@@ -135,6 +135,7 @@ function makeWikiStore(seed: WikiDocRecord[] = [], cursor?: string, lapAnchor?: 
     watermarks.set(LAP_KEY, { lastPolledAt: "2026-07-31T00:00:00Z", etag: lapAnchor });
   }
   const deletes: string[] = [];
+  let failDelete = false;
 
   const stub = {
     async fetch(request: Request): Promise<Response> {
@@ -163,6 +164,10 @@ function makeWikiStore(seed: WikiDocRecord[] = [], cursor?: string, lapAnchor?: 
         return new Response("ok");
       }
       if (request.method === "DELETE" && path === "/wiki-doc") {
+        if (failDelete) {
+          failDelete = false;
+          return new Response("store down", { status: 500 });
+        }
         const page = url.searchParams.get("page") ?? "";
         deletes.push(page);
         records.delete(page);
@@ -176,6 +181,10 @@ function makeWikiStore(seed: WikiDocRecord[] = [], cursor?: string, lapAnchor?: 
     stub: stub as unknown as DurableObjectStub,
     records,
     deletes,
+    /** Answer the next DELETE with the 500 the real store returns on an error. */
+    failNextDelete: () => {
+      failDelete = true;
+    },
     cursor: () => watermarks.get(CURSOR_KEY)?.etag ?? "",
     lapAnchor: () => watermarks.get(LAP_KEY)?.etag,
   };
@@ -687,6 +696,36 @@ describe("poller: pollWiki orphan reap", () => {
 
     expect(deleteFtsRowMock).toHaveBeenCalledTimes(2);
     expect(store.deletes).toEqual(["orphan"]);
+  });
+
+  it("keeps a page for retry when the store answers its DELETE with 500", async () => {
+    // The store reports a failure as a 500 response, not as a throw (issue #413).
+    stubWiki({ listed: [{ slug: "Home" }], files: { Home: "home" } });
+    const store = makeWikiStore([
+      {
+        repo: REPO,
+        pageName: "Deleted-Page",
+        extension: "md",
+        contentHash: "h",
+        updatedAt: "2026-07-31T00:00:00Z",
+      },
+    ]);
+    const { env } = makeWikiEnv([]);
+    store.failNextDelete();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const summary = () => String(log.mock.calls.at(-1)?.[0]);
+
+    try {
+      await pollWiki(REPO, env, store.stub);
+      expect(store.records.has("Deleted-Page")).toBe(true);
+      expect(summary()).toContain("1 deleted (1 kept for retry)");
+
+      await pollWiki(REPO, env, store.stub);
+      expect(store.records.has("Deleted-Page")).toBe(false);
+      expect(summary()).toContain("1 deleted (0 kept for retry)");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("caps reaps per run and defers the rest", async () => {

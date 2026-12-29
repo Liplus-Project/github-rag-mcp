@@ -91,6 +91,7 @@ function makeDocStore(seed: DocRecord[] = [], etag?: string) {
     watermarks.set(WATERMARK_KEY, { lastPolledAt: "2026-08-01T00:00:00Z", etag });
   }
   const deletes: string[] = [];
+  let failDelete = false;
 
   const stub = {
     async fetch(request: Request): Promise<Response> {
@@ -116,6 +117,10 @@ function makeDocStore(seed: DocRecord[] = [], etag?: string) {
         return new Response("ok");
       }
       if (request.method === "DELETE" && path === "/doc") {
+        if (failDelete) {
+          failDelete = false;
+          return new Response("store down", { status: 500 });
+        }
         const docPath = url.searchParams.get("path") ?? "";
         deletes.push(docPath);
         records.delete(docPath);
@@ -129,6 +134,10 @@ function makeDocStore(seed: DocRecord[] = [], etag?: string) {
     stub: stub as unknown as DurableObjectStub,
     records,
     deletes,
+    /** Answer the next DELETE with the 500 the real store returns on an error. */
+    failNextDelete: () => {
+      failDelete = true;
+    },
     etag: () => watermarks.get(WATERMARK_KEY)?.etag,
   };
 }
@@ -265,6 +274,28 @@ describe("poller: pollDocs delete fan-out", () => {
     expect(deleteFtsRowMock.mock.calls[1][1]).toBe(goneId);
     expect(vectorDeletes).toEqual([goneId, goneId]);
     expect(store.deletes).toEqual(["docs/gone.md"]);
+    expect(store.etag()).toBe('W/"tree-1"');
+  });
+
+  it("retries a doc on the next run when the store answers its DELETE with 500", async () => {
+    // The store reports a failure as a 500 response, not as a throw. Counting it
+    // as deleted advanced the ETag, and the 304 that followed hid the record
+    // left behind (issue #413).
+    const PRIOR_ETAG = 'W/"tree-prior"';
+    const store = makeDocStore([stored("docs/keep.md"), stored("docs/gone.md")], PRIOR_ETAG);
+    const { env } = makeDocEnv();
+    store.failNextDelete();
+
+    stubTree(["docs/keep.md"]);
+    await pollDocs(REPO, env, store.stub);
+
+    expect(store.records.has("docs/gone.md")).toBe(true);
+    expect(store.etag()).toBe(PRIOR_ETAG);
+
+    stubTree(["docs/keep.md"]);
+    await pollDocs(REPO, env, store.stub);
+
+    expect(store.records.has("docs/gone.md")).toBe(false);
     expect(store.etag()).toBe('W/"tree-1"');
   });
 
