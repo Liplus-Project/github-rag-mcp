@@ -140,6 +140,22 @@ describe("webhook: push doc delete fan-out", () => {
     expect(await docsResult(res)).toMatchObject({ removed: 1, deleted: 0 });
   });
 
+  it("does not count a doc as deleted when the store answers the DELETE with 500", async () => {
+    // The store reports a failure as a 500 response, not as a throw (issue #413).
+    const { env, vectorDeletes } = makeDocEnv();
+    const stub = {
+      async fetch(): Promise<Response> {
+        return new Response("store down", { status: 500 });
+      },
+    } as unknown as DurableObjectStub;
+
+    const res = await handlePushEvent(pushPayload(["docs/gone.md"]), env, stub);
+
+    expect(vectorDeletes).toHaveLength(1);
+    expect(deleteFtsRowMock).toHaveBeenCalledTimes(1);
+    expect(await docsResult(res)).toMatchObject({ removed: 1, deleted: 0 });
+  });
+
   it("keeps reaping later docs after one of them fails", async () => {
     // One failing surface must not abort the loop for the rest of the push.
     const store = makeDocStore();

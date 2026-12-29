@@ -591,13 +591,15 @@ export async function handlePushEvent(
       ["FTS5 row", () => deleteFtsRow(env.DB_FTS, dvid)],
       [
         "store record",
-        () =>
-          storeStub.fetch(
+        async () => {
+          const response = await storeStub.fetch(
             new Request(
               `http://store/doc?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`,
               { method: "DELETE" },
             ),
-          ),
+          );
+          if (!response.ok) throw new Error(`Store deletion failed (status ${response.status})`);
+        },
       ],
     ] as Array<[string, () => Promise<unknown>]>) {
       // The store record goes last and only when every other surface is gone.
