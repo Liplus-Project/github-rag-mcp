@@ -198,7 +198,7 @@ function buildResultUrl(r: ResolvedRow): string {
     return `https://github.com/${r.repo}/releases/tag/${encodeRepoPath(r.tagName)}`;
   }
   if (r.type === "doc" && r.docPath) {
-    return `https://github.com/${r.repo}/blob/main/${encodeRepoPath(r.docPath)}`;
+    return `https://github.com/${r.repo}/blob/HEAD/${encodeRepoPath(r.docPath)}`;
   }
   if (r.type === "wiki_doc" && r.wikiPath) {
     return `https://github.com/${r.repo}/wiki/${encodeURIComponent(r.wikiPath)}`;
@@ -894,8 +894,8 @@ export function createRagMcpServer(env: Env): McpServer {
         );
 
         // `reranked` is null on reranker error / malformed response, and an
-        // empty array when every candidate had empty content (nothing to
-        // score). Both mean "fusion order stands"; only a non-empty result
+        // empty array when fewer than two candidates had content (nothing to
+        // compare). Both mean "fusion order stands"; only a non-empty result
         // set counts as applied, so `rerank_applied: true` always implies at
         // least one non-null `rerank_score` in the response (issue #172).
         if (rerankWasApplied(reranked)) {

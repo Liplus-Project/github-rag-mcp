@@ -67,7 +67,7 @@ describe("rerankCandidates: empty-content handling", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("passthrough-scores a single non-empty candidate without an AI call", async () => {
+  it("returns [] without an AI call when only one candidate has content", async () => {
     const run = vi.fn();
     const env = mkEnv(run);
 
@@ -76,10 +76,9 @@ describe("rerankCandidates: empty-content handling", () => {
       cand("v2", ""),
     ]);
 
-    expect(result).toEqual([{ id: "v1", score: 1 }]);
+    expect(result).toEqual([]);
     expect(run).not.toHaveBeenCalled();
-    // One synthesized score still counts as applied — a score is attached.
-    expect(rerankWasApplied(result)).toBe(true);
+    expect(rerankWasApplied(result)).toBe(false);
   });
 });
 

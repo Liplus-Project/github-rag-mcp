@@ -495,6 +495,23 @@ describe("rerank switch and content supply (rerank R-1, R-3)", () => {
   });
 });
 
+describe("a lone candidate with content (rerank R-4)", () => {
+  it("keeps the fusion order and reports rerank as not applied", async () => {
+    const repo = "hybrid/rerank-lone";
+    addDense(repo, "lone-a", { number: 1 }, 0.9);
+    addDense(repo, "lone-b", { number: 2 }, 0.8);
+    addDense(repo, "lone-c", { number: 3 }, 0.7);
+    // Only the last candidate has a stored body; the sparse side does not match it.
+    await addSparse(repo, "lone-c", { number: 3, content: "charlie" });
+
+    const response = await search({ repo, query: "needle" });
+    expect(ids(response)).toEqual(["lone-a", "lone-b", "lone-c"]);
+    expect(response).toMatchObject({ rerank_requested: true, rerank_applied: false });
+    expect(response.results.map((r: any) => r.rerank_score)).toEqual([null, null, null]);
+    expect(aiCalls).toEqual([EMBEDDER]);
+  });
+});
+
 describe("shape of an aggregated result (entity-aggregation R-4)", () => {
   /** A result without `same_entity` and without `activation`, which every call raises. */
   const ownFields = ({ same_entity: _s, activation: _a, ...rest }: any) => rest;
@@ -675,8 +692,8 @@ describe("doc and release links (R-8)", () => {
     addDense(repo, "link-plain", { type: "doc", state: "active", docPath: "docs/plain.md" }, 0.8);
     const response = await search({ repo, query: "needle", rerank: false });
     expect(response.results.map((r: any) => [r.doc_path, r.url])).toEqual([
-      ["docs/a b/50%20#1?.md", `https://github.com/${repo}/blob/main/docs/a%20b/50%2520%231%3F.md`],
-      ["docs/plain.md", `https://github.com/${repo}/blob/main/docs/plain.md`],
+      ["docs/a b/50%20#1?.md", `https://github.com/${repo}/blob/HEAD/docs/a%20b/50%2520%231%3F.md`],
+      ["docs/plain.md", `https://github.com/${repo}/blob/HEAD/docs/plain.md`],
     ]);
   });
 
