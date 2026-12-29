@@ -82,4 +82,4 @@ relaxed が見えるのは、strict が件数を埋めきれなかった分だ�
 3. 原文を最大 5 件ずつ読み、位置の対応表は 1 件ずつ作る。対応表は保存しない。
 4. 版・hash・path・バイト数・分かち書きの再計算の一致、断片が一意なこと、サロゲートの境目を確かめて切り出す。
 
-全文の準備状況（`doc_context_coverage`）は候補より前の別の `SELECT` で数えるので、同時に更新があると候補と少しずれることがある。準備済みの資料でも、先頭の trigram の証拠は補助の票として引く。全文の trigram の索引は持たない。先頭の code の一致だけで位置が得られない候補は、理由 `code_only_prefix` と従来の本文を返す。詳しくは [文書の一致コンテキスト](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md)。
+全文の準備状況（`doc_context_coverage`）は候補より前の別の `SELECT` で数えるので、同時に更新があると候補と少しずれることがある。`total` が 0 なら対象の資料が無く、このとき `status` は `complete` になるが、repository 全体の準備が済んだという意味ではない。`total` が 0 でなく候補が 0 件なら、資料はあるが語に一致しなかったことを表す。準備済みの資料でも、先頭の trigram の証拠は補助の票として引く。全文の trigram の索引は持たない。先頭の code の一致だけで位置が得られない候補は、理由 `code_only_prefix` と従来の本文を返す。詳しくは [文書の一致コンテキスト](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md)。
