@@ -1,5 +1,11 @@
 # Nested docs published to the Wiki. One row: repository path, tab, Wiki slug (optional third column: SHA-256 of an existing Wiki page to adopt).
 # Format: Liplus-Project/liplus-language skills/operations-on-wiki-sync/SKILL.md "Page map".
+docs/records/access-decisions.ja.md	records-access-decisions.ja
+docs/records/access-decisions.md	records-access-decisions
+docs/records/ingestion-decisions.ja.md	records-ingestion-decisions.ja
+docs/records/ingestion-decisions.md	records-ingestion-decisions
+docs/records/search-decisions.ja.md	records-search-decisions.ja
+docs/records/search-decisions.md	records-search-decisions
 docs/requirements/activity-scan.ja.md	requirements-activity-scan.ja
 docs/requirements/activity-scan.md	requirements-activity-scan
 docs/requirements/bridge-oauth.ja.md	requirements-bridge-oauth.ja
@@ -40,3 +46,13 @@ docs/requirements/wiki-ingestion.ja.md	requirements-wiki-ingestion.ja
 docs/requirements/wiki-ingestion.md	requirements-wiki-ingestion
 docs/requirements/worker-github-access.ja.md	requirements-worker-github-access.ja
 docs/requirements/worker-github-access.md	requirements-worker-github-access
+docs/system/access-architecture.ja.md	system-access-architecture.ja
+docs/system/access-architecture.md	system-access-architecture
+docs/system/architecture.ja.md	system-architecture.ja
+docs/system/architecture.md	system-architecture
+docs/system/ingestion-architecture.ja.md	system-ingestion-architecture.ja
+docs/system/ingestion-architecture.md	system-ingestion-architecture
+docs/system/search-architecture.ja.md	system-search-architecture.ja
+docs/system/search-architecture.md	system-search-architecture
+docs/system/storage-architecture.ja.md	system-storage-architecture.ja
+docs/system/storage-architecture.md	system-storage-architecture

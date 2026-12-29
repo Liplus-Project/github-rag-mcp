@@ -35,3 +35,17 @@
 - Webhook ingestion: [[EN|requirements-webhook-ingestion]] / [[JA|requirements-webhook-ingestion.ja]]
 - Wiki ingestion: [[EN|requirements-wiki-ingestion]] / [[JA|requirements-wiki-ingestion.ja]]
 - Worker GitHub access: [[EN|requirements-worker-github-access]] / [[JA|requirements-worker-github-access.ja]]
+
+**Architecture pages**
+
+- Overall architecture: [[EN|system-architecture]] / [[JA|system-architecture.ja]]
+- Access (MCP, sign-in, GitHub reads): [[EN|system-access-architecture]] / [[JA|system-access-architecture.ja]]
+- Ingestion: [[EN|system-ingestion-architecture]] / [[JA|system-ingestion-architecture.ja]]
+- Search: [[EN|system-search-architecture]] / [[JA|system-search-architecture.ja]]
+- Storage: [[EN|system-storage-architecture]] / [[JA|system-storage-architecture.ja]]
+
+**Decision records**
+
+- Access: [[EN|records-access-decisions]] / [[JA|records-access-decisions.ja]]
+- Ingestion: [[EN|records-ingestion-decisions]] / [[JA|records-ingestion-decisions.ja]]
+- Search: [[EN|records-search-decisions]] / [[JA|records-search-decisions.ja]]
