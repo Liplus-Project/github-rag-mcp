@@ -7,14 +7,14 @@ webhook の取りこぼし、新しく追加した repository の履歴、一時
 ## 要求
 
 - **R-1 実行の割り当て** — 毎時 4 つの cron で面を分けて実行する。`0 * * * *` は issue / PR・release・文書、`15 * * * *` はコメント、`30 * * * *` は commit diff、`45 * * * *` は Wiki（[Wiki 取り込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/wiki-ingestion.ja.md)）。どの cron も `POLL_REPOS` の全 repository を対象にする。知らない cron 式では何もせず、ログに残す。
-- **R-2 run 予算** — 1 回の呼び出しは予算を 1 つ持ち、歩く全 repository・全面で共有する。上限は Workers Free の値で、外向き request（GitHub・Workers AI・App トークン取得。redirect は 1 回ごとに数える）50、内部呼び出し（Durable Object・Vectorize・D1）1,000、D1 query 50（`batch()` は 1）。仕事の単位（issue・release・文書・コメント・commit・Wiki ページ・削除の各 1 件）は、最悪の費用が残り（小さな予備を除く）に収まるときだけ始める。プラットフォームに request を拒否されたら、その run ではそれ以上何も始めない。
+- **R-2 run 予算** — 1 回の呼び出しは予算を 1 つ持ち、歩く全 repository・全面で共有する。上限は、外向き request（GitHub・Workers AI・App トークン取得。redirect は 1 回ごとに数える）50、内部呼び出し（Durable Object・Vectorize・D1）1,000、D1 query 50（`batch()` は 1）。仕事の単位（issue・release・文書・コメント・commit・Wiki ページ・削除の各 1 件）は、最悪の費用が残り（小さな予備を除く）に収まるときだけ始める。プラットフォームに request を拒否されたら、その run ではそれ以上何も始めない。
 - **R-3 先送りは状態を進めない** — 予算で先送りした仕事は watermark・ETag・cursor を進めない。予算に収まらない repository には呼び出し自体を行わず、状態も書かない。
 - **R-4 順序の交代** — どの cron も `POLL_REPOS` を、1 時間ごとに開始位置を 1 つずらして歩く。N 個の repository はそれぞれ N 時間に 1 度先頭になる。ずらし幅は cron の予定時刻から決め、何も保存しない。
 - **R-5 ETag の据え置き** — 条件付き request を使う 3 面（issue / PR 一覧、release 一覧、文書の repository tree）は、その run で索引に載らなかった項目が 1 件でもあれば、受け取った ETag を保存しない。理由（件数上限・run 予算・埋め込み失敗・削除の残り）は問わない。`lastPolledAt` は進める。
 - **R-6 issue / PR** — `(lastPolledAt, 開始時刻]` を `updated_at` の古い順に読み、1 run で最大 200 件を取得し、最大 50 件を埋め込む。watermark は、その run で索引に載らなかった最も古い項目（埋め込み上限・run 予算で見送ったもの、埋め込みに失敗したもの）を追い越さず、その項目の 1 秒手前に置く。開始時の watermark より戻さない。
 - **R-7 release** — release 一覧全体を 1 回の条件付き request で読み、1 repository・1 run あたり最大 10 件を書き込む。内容の変わっていない release はこの 10 件に数えない。見送った release と埋め込みに失敗した release は、次の run で再び処理される。
 - **R-8 コメント** — その repository の親 issue / PR を更新が新しい順に読み、コメントを取り込む。1 repository・1 run あたりの親の取得数と埋め込み数に上限を持つ。各 run は前の run が保存したカーソルから続け、カーソルは取得をすべて終えた親だけを越える。一覧を読み終えたら、次の run は最も新しい親から読み直す。カーソルは一覧の中の位置なので、カーソルがすでに越えた親が削除されると、別の親 1 件の読み取りが次の周へ遅れることがある。
-- **R-9 commit diff** — 2 つの段で取り込む。前進段は `(lastPolledAt, 開始時刻]` の commit を古い側から取り込み、遡行段は未処理の最古の日時より前の履歴を順に遡る。遡行段は watermark の位置の commit を記録して再び取り込まず、履歴を読み尽くしたら以後は一覧を取得しない。各段は 1 repository・1 run あたり commit 5 件と、file 数の上限（内部呼び出し上限の 90% を repository 数 × 2 で割り、1 file 3 呼び出しで換算した値。最低 5）を持つ。
+- **R-9 commit diff** — 2 つの段で取り込む。前進段は `(lastPolledAt, 開始時刻]` の commit を古い側から取り込み、遡行段は未処理の最古の日時より前の履歴を順に遡る。遡行段は watermark の位置の commit を記録して再び取り込まず、履歴を読み尽くしたら以後は一覧を取得しない。各段は 1 repository・1 run あたり commit 5 件と、file 数の上限（内部呼び出し上限の 90% を repository 数 × 2 で割り、file に依らない分の 20 を引いて、1 file 3 呼び出しで換算した値。最低 5）を持つ。
 - **R-10 diff の分割と watermark** — file 数の上限を超える commit は、先頭側から file を索引して次の run に残りを回す。次の run は索引済みの path を構造化ストアから読み戻して続きから索引する。読み戻しは commit の file が残りの上限を超えるときだけ行い、読み戻しの失敗は commit の失敗として扱う。両段とも、取り込みが完了していない commit（取得・埋め込みの失敗、file が残っている、上限で持ち越した）を watermark が追い越さない。commit 一覧の取得に失敗した run は watermark を動かさない。前進段で 1 ページ（100 件）が満杯なら、窓の終わりを半分に縮めて最大 8 回まで列挙し直し、それでも収まらなければ watermark を保持してログに出す。
 - **R-11 文書** — `.md` 文書は repository tree を条件付き request で読み、blob SHA が変わった文書を索引し直す。1 repository・1 run あたり最大 10 件。パスに `#`・`?`・`%`・空白を含む文書も、パスの各部分を符号化した URL で読む。
 - **R-12 文書の削除** — tree に無くなった文書は Vectorize・D1 FTS5・構造化ストアの 3 面をそれぞれ独立に消し、構造化ストアの記録は他の 2 面が消えたときだけ消す。削除は 1 repository・1 run あたり最大 5 件で、残りは後の run で消す。
@@ -23,7 +23,7 @@ webhook の取りこぼし、新しく追加した repository の履歴、一時
 ## 適用範囲
 
 - `POLL_REPOS` に repository を並べ、Worker の GitHub 読み取り用 credential（[Worker の GitHub 読み取り](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.ja.md)）を設定したデプロイ。
-- 予算の値は Workers Free のもの。プランを変えたときは上限の定数を変える。
+- 予算の外向き 50 と内部 1,000 は Workers Free の値。D1 query の 50 は自前の上限で、Cloudflare の文書の Free の値（2026-12-29 の時点で 1,000）より低い。プランを変えたときは上限の定数を変える。
 - 恒久的に失敗し続ける項目は watermark を止める。止まった位置はログに出し、索引の修復（[索引の修復](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.ja.md)）で越える。
 
 ## 合格条件

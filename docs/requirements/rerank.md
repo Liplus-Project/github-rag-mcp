@@ -9,13 +9,13 @@ Re-read the fused candidates as query–body pairs and re-order them to raise pr
 - **R-1 On by default** — `rerank` defaults to `true`: the candidates after fusion and filtering (at most 50) are scored by `@cf/baai/bge-reranker-base` and ordered by that score. With `false`, the model is not called and fusion order is kept.
 - **R-2 Input length** — Each pair is cut to 200 characters of query and 1700 characters of query plus body.
 - **R-3 Body supply** — Sparse hits use the indexed body as they are. Bodies for dense-only hits are filled from D1 `search_docs` in one batched query. If that query fails, the search continues with the bodies already in hand.
-- **R-4 Empty bodies** — Candidates with an empty body are excluded from the model input. If 0 or 1 remain, the model is not called and fusion order is returned. Excluded candidates stay in the results.
+- **R-4 Empty bodies** — Candidates with an empty body are excluded from the model input. If none remain, the model is not called and fusion order is returned. If 1 remains, the model is not called; that candidate is given a score of 1 and placed first, with `rerank_applied: true`. Excluded candidates stay in the results.
 - **R-5 Diff input** — For a diff whose stored body is below the ingest ceiling (8000 characters), whose commit message / file path / patch boundaries can be identified uniquely, and whose patch starts with a complete unified-diff hunk header, the input is the full path, the first commit-message line (at most 120 characters), then the head of the patch. Path, headline and separators take at most half of the body budget; the rest goes to the patch. Diffs that do not qualify, and non-diffs, fall back to a bounded raw prefix. Sparse-supplied and D1-supplied bodies yield the same input. Stored bodies are not changed.
 - **R-6 Reporting** — `rerank_applied: true` only when at least one result received a score. On a model call failure, an unexpected response or zero scores, fusion order is kept, `rerank_applied: false` is returned, and the search succeeds. If `rerank_applied` is `true`, at least one result has a non-null `rerank_score`.
 
 ## Scope
 
-- `search` in search mode ([Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-5). It does not run in the activity scan or content fetch.
+- `search` in search mode ([Search](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.md) R-5). It does not run when `sort` is `updated_desc` or `created_desc`, when at most one candidate is left after filtering, in the activity scan, or in content fetch.
 - The model is primarily English; ranking quality on Japanese candidates can be lower. Supplying bodies makes the model run; it does not make it multilingual.
 - Used within Workers AI Free's 10,000 neurons per day.
 
@@ -24,7 +24,7 @@ Re-read the fused candidates as query–body pairs and re-order them to raise pr
 - **R-1** — Every candidate with a body is scored once; with `rerank: false`, the model is not called.
 - **R-2** — Short pairs are untouched; long pairs have the query cut to 200 characters and the body to the remainder.
 - **R-3** — A body is obtained for a row no FTS5 query would have matched, many IDs are read in one query, and unknown IDs drop out without an exception.
-- **R-4** — When every candidate's body is empty, the model is not called and the scored result is empty (not applied). With one candidate that has a body, the model is not called. Removing empty candidates does not shift the remaining candidates' IDs.
+- **R-4** — When every candidate's body is empty, the model is not called and the scored result is empty (not applied). With one candidate that has a body, the model is not called and that candidate is given a score of 1. Removing empty candidates does not shift the remaining candidates' IDs.
 - **R-5** — Whatever the query length (0, 42, 500 characters), room is left for the patch. A short patch goes in whole and a long headline is cut. Diffs whose boundaries cannot be verified, non-diffs and bodies at the ingest ceiling get the raw prefix. Sparse and D1-supplied bodies give the same input and stored bytes do not change.
 - **R-6** — A model exception or unexpected response yields a null score result and fusion order is kept. An empty score result is treated as not applied.
 

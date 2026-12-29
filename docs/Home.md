@@ -83,6 +83,7 @@ Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranke
 ## サポートドキュメント
 
 - [[要件仕様|0-requirements.ja]] — Architecture / Retrieval Model / MCP Tools の詳細
+- [[全体の構成|system-architecture.ja]] — 部品と持ち場、機能ごとの要求・構成・理由のページへの対応
 - [[Memory Philosophy|1-memory-philosophy.ja]] — `state over complete memory` の設計思想
 
 ## Pages
@@ -90,4 +91,5 @@ Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranke
 - Home: [[EN|Home]]（現状 ja のみ）
 - Installation: [[EN|installation]] / [[JA|installation.ja]]
 - Requirements: [[EN|0-requirements]] / [[JA|0-requirements.ja]]
+- Overall architecture: [[EN|system-architecture]] / [[JA|system-architecture.ja]]
 - Memory Philosophy: [[EN|1-memory-philosophy]] / [[JA|1-memory-philosophy.ja]]
