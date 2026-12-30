@@ -519,7 +519,7 @@ Operational notes:
 
 ## Versioning and published artifacts
 
-The published bridge version is the version **committed** in `mcp-server/`, raised in a PR before the release. The release tag (`v` followed by canonical SemVer, for example `v0.13.0` or `v0.13.0-rc.1`, without `+` build metadata) must equal it. Nothing writes a version at publish. Requirement: [release-packaging](requirements/release-packaging.md).
+The published bridge version is the version **committed** in `mcp-server/`, raised in a PR before the release. The release tag (`v` followed by canonical SemVer, for example `v0.13.0`, without `+` build metadata) must equal it. Nothing writes a version at publish. Requirement: [release-packaging](requirements/release-packaging.md).
 
 To raise the version, run from the repository root in the release PR:
 
@@ -549,7 +549,7 @@ On every push to main and pull request to main, the CI `package` job builds the 
 <a id="npm-publishing-authentication"></a>
 ### npm publishing authentication
 
-`.github/workflows/cd.yml` publishes `github-rag-mcp` to `https://registry.npmjs.org` using [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). Its single `release` job has `contents: write`, `actions: read`, `issues: read` and `id-token: write`. It runs on GitHub-hosted `ubuntu-latest` with Node 24 and installs npm **11.19.1** in the ephemeral runner (the OIDC minimum is npm 11.5.1 / Node 22.14.0). It passes no `NODE_AUTH_TOKEN` or `NPM_TOKEN` to publishing. A tag containing `-` is published under the `next` dist-tag and marked prerelease; any other tag under `latest`, and the release becomes Latest.
+`.github/workflows/cd.yml` publishes `github-rag-mcp` to `https://registry.npmjs.org` using [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). Its single `release` job has `contents: write`, `actions: read`, `issues: read` and `id-token: write`. It runs on GitHub-hosted `ubuntu-latest` with Node 24 and installs npm **11.19.1** in the ephemeral runner (the OIDC minimum is npm 11.5.1 / Node 22.14.0). It passes no `NODE_AUTH_TOKEN` or `NPM_TOKEN` to publishing. For the dist-tag and which tags are refused, see [release-packaging R-4](requirements/release-packaging.md).
 
 The npm package's trusted publisher must match GitHub Actions / organization `Liplus-Project` / repository `github-rag-mcp` / workflow filename `cd.yml`, with no environment name and direct `npm publish` allowed. Keep the publishing workflow named `cd.yml`. The package repository URL is `git+https://github.com/Liplus-Project/github-rag-mcp.git`. The owner reported registering this publisher on 2026-10-30 JST; registry-side agreement remains unverified until an authorized real publish succeeds.
 
