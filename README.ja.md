@@ -84,7 +84,7 @@ GitHub webhooks + GitHub API
 
 ## Versioning
 
-公開される版数は GitHub Release の tag から来ます。リポジトリにコミットされている `version` フィールドは placeholder で、公開時に CD が tag から書き換えるため、公開版数と一致していないのが正常です。詳細は [Versioning and published artifacts](docs/installation.ja.md#versioning-and-published-artifacts) を参照してください。
+公開する版は、リリース前の PR で commit した版です。release tag はその版と一致しなければなりません。詳細は [リリース成果物の版と公開](docs/requirements/release-packaging.ja.md) を参照してください。
 
 ## Requirements
 

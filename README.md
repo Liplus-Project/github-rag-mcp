@@ -84,7 +84,7 @@ See:
 
 ## Versioning
 
-Published versions come from the GitHub Release tag. The `version` fields committed in this repository are placeholders that CD rewrites from the tag at publish time, so they are expected to differ from the published version — see [Versioning and published artifacts](docs/installation.md#versioning-and-published-artifacts).
+The published version is the one committed in the PR before the release, and the release tag must equal it. See [Release artifact version and publishing](docs/requirements/release-packaging.md).
 
 ## Requirements
 
