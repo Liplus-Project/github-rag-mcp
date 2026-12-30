@@ -90,8 +90,9 @@ Published versions come from the GitHub Release tag. The `version` fields commit
 
 See:
 
-- [docs/0-requirements.md](docs/0-requirements.md)
-- [docs/0-requirements.ja.md](docs/0-requirements.ja.md)
+- [docs/system/architecture.md](docs/system/architecture.md) — the parts, and the requirements, architecture and reasons page of each feature
+- [docs/system/architecture.ja.md](docs/system/architecture.ja.md)
+- [docs/requirements/](docs/requirements/) — one page per feature, English and Japanese
 
 ## MCP Tools
 
@@ -173,7 +174,7 @@ Diff rerank input prioritizes the verified stored file path and patch over long 
 
 One thing is indexed as several rows: a file is a `doc` row plus one `diff` row per commit that touched it, an issue or PR is its own row plus its comments and reviews. Those rows are collapsed into one result before the response is trimmed, so `top_k` returns that many distinct entities. Rows are grouped by what they point at, not by the work that produced them — different files touched by one commit stay separate results, and so do an issue and the PR that closes it.
 
-The representative is the highest-ranked row of the group, so a query about when something changed still returns the relevant old commit diff rather than the current version. A result that absorbed other rows carries a `same_entity` field (`count` including itself, plus `others[]` with the type, URL, timestamp and score of each collapsed row) so nothing is lost. See [docs/0-requirements.md](docs/0-requirements.md) for the full rule.
+The representative is the highest-ranked row of the group, so a query about when something changed still returns the relevant old commit diff rather than the current version. A result that absorbed other rows carries a `same_entity` field (`count` including itself, plus `others[]` with the type, URL, timestamp and score of each collapsed row) so nothing is lost. See [docs/requirements/entity-aggregation.md](docs/requirements/entity-aggregation.md) for the full rule.
 
 #### Stored-content fetch
 

@@ -7,7 +7,8 @@
  * oauth-client-id-metadata-document-02 section 3, a per-IP limit on the fetches an
  * unauthenticated caller can cause, a bound on the whole fetch (its timer stops at
  * the response headers), and the document fields MCP 2026-07-28 client-registration
- * requires. See docs/0-requirements.md.
+ * requires. See docs/requirements/oauth-authorization.md (R-3 to R-6) and
+ * docs/system/access-architecture.md.
  */
 import { checkClientMetadataFetchRateLimit, rateLimitResponse } from "./rate-limit.js";
 

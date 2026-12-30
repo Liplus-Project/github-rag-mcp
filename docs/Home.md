@@ -32,7 +32,7 @@ retrieval layer は **3-tier hybrid search**:
 
 `push` event からは per-commit diff も index される（1 commit × N files → N vector）。これにより削除済みファイルや非 `.md` 拡張子の判断履歴も semantic 検索可能。
 
-詳細: [[要件仕様|0-requirements.ja]]
+詳細: [[全体の構成|system-architecture.ja]]
 
 ## MCP ツール
 
@@ -64,7 +64,7 @@ issue / pull request / release / repository documentation / GitHub Wiki / commit
 - `include_content` — doc / wiki_doc の live 本文を inline（既定 false）
 - `vector_ids` — 保存済み本文を取得する行の ID（最大 50 件）
 
-Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranker score などの debug フィールドも含まれる。詳細な検索契約は [[要件仕様|0-requirements.ja]] を参照。
+Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranker score などの debug フィールドも含まれる。詳細な検索契約は [[検索の要求|requirements-hybrid-search.ja]] と [[検索の構成|system-search-architecture.ja]] を参照。
 
 ### Feedback memory 用ツール
 
@@ -82,7 +82,6 @@ Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranke
 
 ## サポートドキュメント
 
-- [[要件仕様|0-requirements.ja]] — Architecture / Retrieval Model / MCP Tools の詳細
 - [[全体の構成|system-architecture.ja]] — 部品と持ち場、機能ごとの要求・構成・理由のページへの対応
 - [[Memory Philosophy|1-memory-philosophy.ja]] — `state over complete memory` の設計思想
 
@@ -90,6 +89,6 @@ Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranke
 
 - Home: [[EN|Home]]（現状 ja のみ）
 - Installation: [[EN|installation]] / [[JA|installation.ja]]
-- Requirements: [[EN|0-requirements]] / [[JA|0-requirements.ja]]
+- 旧要求仕様（移した先の案内）: [[EN|0-requirements]] / [[JA|0-requirements.ja]]
 - Overall architecture: [[EN|system-architecture]] / [[JA|system-architecture.ja]]
 - Memory Philosophy: [[EN|1-memory-philosophy]] / [[JA|1-memory-philosophy.ja]]
