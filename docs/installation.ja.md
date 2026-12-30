@@ -519,7 +519,7 @@ POST /admin/backfill-issue-index?repo=owner/repo
 
 ## Versioning and published artifacts
 
-公開 bridge の版は、リリース前の PR で `mcp-server/` に **commit した版**である。release tag（`v` に canonical SemVer を続けた形。例 `v0.13.0`、`v0.13.0-rc.1`。`+` の build metadata は付けない）はその版と一致しなければならない。公開のときに版を書き込む処理は無い。要件: [release-packaging](requirements/release-packaging.ja.md)。
+公開 bridge の版は、リリース前の PR で `mcp-server/` に **commit した版**である。release tag（`v` に canonical SemVer を続けた形。例 `v0.13.0`。`+` の build metadata は付けない）はその版と一致しなければならない。公開のときに版を書き込む処理は無い。要件: [release-packaging](requirements/release-packaging.ja.md)。
 
 版を上げるときは、リリース前の PR でリポジトリの root から実行する。
 
@@ -549,7 +549,7 @@ main への push と main へ向けた pull request のたびに、CI の `packa
 <a id="npm-publishing-authentication"></a>
 ### npm 公開認証
 
-`.github/workflows/cd.yml` は `github-rag-mcp` を `https://registry.npmjs.org` へ [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) で公開する。一つだけの `release` job が `contents: write`、`actions: read`、`issues: read`、`id-token: write` を持つ。この job は GitHub-hosted `ubuntu-latest` / Node 24 上で npm **11.19.1** を一時 runner に導入する（OIDC の最低条件は npm 11.5.1 / Node 22.14.0）。公開処理に `NODE_AUTH_TOKEN` / `NPM_TOKEN` を渡さない。tag に `-` を含む版は `next` の dist-tag で公開し、リリースは prerelease にする。それ以外は `latest` で公開し、リリースを Latest にする。
+`.github/workflows/cd.yml` は `github-rag-mcp` を `https://registry.npmjs.org` へ [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) で公開する。一つだけの `release` job が `contents: write`、`actions: read`、`issues: read`、`id-token: write` を持つ。この job は GitHub-hosted `ubuntu-latest` / Node 24 上で npm **11.19.1** を一時 runner に導入する（OIDC の最低条件は npm 11.5.1 / Node 22.14.0）。公開処理に `NODE_AUTH_TOKEN` / `NPM_TOKEN` を渡さない。公開に使う dist-tag と、公開を断る tag は [release-packaging R-4](requirements/release-packaging.ja.md) を参照。
 
 npm package の trusted publisher は GitHub Actions / organization `Liplus-Project` / repository `github-rag-mcp` / workflow filename `cd.yml`、environment 名なし、直接の `npm publish` 許可に一致させる。公開するワークフローの名前は `cd.yml` のまま変えない。package の repository URL は `git+https://github.com/Liplus-Project/github-rag-mcp.git`。所有者は 2026-10-30 JST に登録済みと報告したが、registry 側との一致は許可された実公開が成功するまで未検証である。
 
