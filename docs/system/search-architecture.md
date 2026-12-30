@@ -58,6 +58,7 @@ Segmentation is `Intl.Segmenter` in `src/segment.ts`; indexing and searching go 
 
 - With `graph_expand: true`, `queryNeighbors` walks 1–2 hops of edges in both directions with `WITH RECURSIVE`, without following `cites`. It reads `min(top_k × 2, 30)`; with `use_memory` it reads up to 200, reorders, then cuts to the same number.
 - The seeds are the vector IDs of the returned results, plus the issue / PR that each comment or review row belongs to.
+- How the caller reads the two axes: on both, two independent paths agreed (the strongest signal); keyword only, the words matched; relationship only, the vocabulary did not match but the entry is structurally adjacent.
 - `cited_results` is a separate query: it picks seeds from the ranking before the cut and reads edges one hop, outgoing only.
 - `src/memory-api.ts` verifies which paths may be strengthened. The strength key is `[repo, src_slug, dst_slug, edge_kind]`; the two writers' `edge_kind` values never overlap, so keys do not collide.
 
@@ -80,6 +81,6 @@ It reads up to `min(top_k × 5, 100)` rows per surface from `IssueStore`'s `/rec
 1. Read only versions, byte counts and fragment candidates first.
 2. Allot the 1 MiB of original text in keyword-rank order, then `vector_id` order. A candidate that does not fit is skipped and later ones are still considered.
 3. Read original text at most 5 at a time, and build position maps one at a time. The maps are not stored.
-4. Cut the excerpt after confirming the version, hashes, path, byte counts, that re-segmentation matches, that the fragment is unique, and surrogate boundaries.
+4. Cut the excerpt after confirming the version, hashes (body, source, raw), path, byte counts, that re-segmentation matches, that the fragment is unique, and surrogate boundaries. The excerpt carries its source version and the body, source, raw and excerpt hashes.
 
 Coverage (`doc_context_coverage`) is counted by a separate `SELECT` before the candidates, so it can differ slightly under concurrent updates. A `total` of 0 means no source is in scope; `status` is then `complete`, which does not mean the whole repository is prepared. A nonzero `total` with no candidates means sources exist but no term matched. Even for prepared sources, trigram evidence from the prefix is queried as an auxiliary vote. There is no trigram index over the full text. A candidate matched only by prefix code with no position returns its usual body with the reason `code_only_prefix`. Details are in [Matched document context (Japanese)](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md).

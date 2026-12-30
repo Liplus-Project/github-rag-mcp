@@ -91,7 +91,7 @@ Requirements: [Wiki ingestion](https://github.com/Liplus-Project/github-rag-mcp/
 
 Requirements: [Embedding and indexing](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/embedding-and-indexing.md) R-5
 
-- **Cost is counted as "count × longest".** The per-call ceiling of `bge-m3` is not documented; it was taken from rejections (`3030: Max context reached 60678 tokens but model supports only 60000`). All four rejected values divide exactly by their counts (18 × 3371 = 60678, 17 × 3789 = 64413, 20 × 4296 = 85920, 16 × 4296 = 68736). The last two are the same commit sent with different counts, and the per-input value did not change. The endpoint counts every input as if it were as long as the longest.
+- **Cost is counted as "count × longest".** The per-call ceiling of `bge-m3` is not documented (the documented 8192 tokens are the maximum of one input); it was taken from rejections (`3030: Max context reached 60678 tokens but model supports only 60000`). All four rejected values divide exactly by their counts (18 × 3371 = 60678, 17 × 3789 = 64413, 20 × 4296 = 85920, 16 × 4296 = 68736). The last two are the same commit sent with different counts, and the per-input value did not change. The endpoint counts every input as if it were as long as the longest.
 - **Bounding the sum failed three times.** Whatever unit it is added up in, a sum does not appear in the endpoint's formula.
 
   | Unit | How it missed |

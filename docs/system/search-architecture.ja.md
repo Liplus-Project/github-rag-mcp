@@ -58,6 +58,7 @@ relaxed が見えるのは、strict が件数を埋めきれなかった分だ�
 
 - `graph_expand: true` のとき、`queryNeighbors` が `WITH RECURSIVE` で 1〜2 段のエッジを向きを問わず辿る。`cites` は辿らない。取得数は `min(top_k × 2, 30)`、`use_memory` のときは 200 件まで取って並べ替えてから同じ数に切る。
 - 起点は、返す結果の vector ID と、コメント・review の行が属する issue / PR。
+- 2 つの軸の読み方：両方に出た物は、独立した 2 つの経路が一致した最も強い手がかり。keyword の軸だけなら語が一致した物。関係の軸だけなら、語は一致しないが構造の上で隣にある物。
 - `cited_results` は別の問い合わせで、切る前の順位から起点を選び、エッジを出る向きに 1 段だけ読む。
 - 強められる経路の検証は `src/memory-api.ts` が持つ。強さの key は `[repo, src_slug, dst_slug, edge_kind]` で、2 つの書き手の `edge_kind` は重ならないので衝突しない。
 
@@ -80,6 +81,6 @@ relaxed が見えるのは、strict が件数を埋めきれなかった分だ�
 1. 版・バイト数・断片の候補だけを先に読む。
 2. keyword の順位、同じなら `vector_id` の順に、原文の合計 1 MiB を割り当てる。入らない候補は飛ばして後ろを見る。
 3. 原文を最大 5 件ずつ読み、位置の対応表は 1 件ずつ作る。対応表は保存しない。
-4. 版・hash・path・バイト数・分かち書きの再計算の一致、断片が一意なこと、サロゲートの境目を確かめて切り出す。
+4. 版・hash（body・source・raw）・path・バイト数・分かち書きの再計算の一致、断片が一意なこと、サロゲートの境目を確かめて切り出す。抜粋には、元の版と、body・source・raw・excerpt の hash が付く。
 
 全文の準備状況（`doc_context_coverage`）は候補より前の別の `SELECT` で数えるので、同時に更新があると候補と少しずれることがある。`total` が 0 なら対象の資料が無く、このとき `status` は `complete` になるが、repository 全体の準備が済んだという意味ではない。`total` が 0 でなく候補が 0 件なら、資料はあるが語に一致しなかったことを表す。準備済みの資料でも、先頭の trigram の証拠は補助の票として引く。全文の trigram の索引は持たない。先頭の code の一致だけで位置が得られない候補は、理由 `code_only_prefix` と従来の本文を返す。詳しくは [文書の一致コンテキスト](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md)。

@@ -164,7 +164,7 @@ The browser callback never leaves your machine; the authorization code is delive
 
 - Source and architecture: <https://github.com/Liplus-Project/github-rag-mcp>
 - Self-hosting the Worker: [docs/installation.md](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/installation.md)
-- Requirements spec: [docs/0-requirements.md](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/0-requirements.md)
+- Architecture and requirements by feature: [docs/system/architecture.md](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/architecture.md)
 - Issue tracker: <https://github.com/Liplus-Project/github-rag-mcp/issues>
 
 ## License

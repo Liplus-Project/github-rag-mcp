@@ -90,8 +90,9 @@ GitHub webhooks + GitHub API
 
 次を参照してください。
 
-- [docs/0-requirements.md](docs/0-requirements.md)
-- [docs/0-requirements.ja.md](docs/0-requirements.ja.md)
+- [docs/system/architecture.ja.md](docs/system/architecture.ja.md) — 部品と、機能ごとの要求・構成・理由のページへの対応
+- [docs/system/architecture.md](docs/system/architecture.md)
+- [docs/requirements/](docs/requirements/) — 機能ごとに 1 ページ（日本語と英語）
 
 ## MCP Tools
 
@@ -173,7 +174,7 @@ diff の rerank 入力は sparse・補完候補の両方で、既存の枠内で
 
 1 つの実体は複数行として索引されます。ファイルは `doc` 行 + それを触った commit の数だけの `diff` 行、issue / PR は本体 + そのコメントやレビュー、という形です。応答を `top_k` 件に切り詰める前にこれらを 1 件へ畳むので、`top_k` はそのまま独立した実体の数になります。畳む基準は「その行が何を指しているか」であって「どの作業がその行を生んだか」ではありません。同一 commit が触った別々のファイルは別々の結果として残り、issue とそれを閉じる PR も別々に残ります。
 
-代表になるのはその group で最上位に来た行です。したがって「いつ変わったか」を問う検索では、現在の版ではなく該当する古い commit diff が返ります。他の行を吸収した結果には `same_entity` フィールドが付き（`count` は自身を含む件数、`others[]` は畳んだ各行の type / URL / 時刻 / score）、畳んだ分は捨てられません。完全な規則は [docs/0-requirements.ja.md](docs/0-requirements.ja.md) を参照してください。
+代表になるのはその group で最上位に来た行です。したがって「いつ変わったか」を問う検索では、現在の版ではなく該当する古い commit diff が返ります。他の行を吸収した結果には `same_entity` フィールドが付き（`count` は自身を含む件数、`others[]` は畳んだ各行の type / URL / 時刻 / score）、畳んだ分は捨てられません。完全な規則は [docs/requirements/entity-aggregation.ja.md](docs/requirements/entity-aggregation.ja.md) を参照してください。
 
 #### 保存済み本文の取得
 
