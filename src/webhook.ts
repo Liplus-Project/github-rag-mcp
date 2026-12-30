@@ -155,13 +155,14 @@ function isDocFile(path: string): boolean {
 
 /**
  * Fetch file content via GitHub Contents API.
- * Returns decoded UTF-8 text. Mirrors the poller implementation.
+ * Returns the decoded UTF-8 text and the blob SHA GitHub reports for it. The
+ * SHA cannot be recomputed from the text: decoding strips a BOM (issue #417).
  */
 async function fetchFileContent(
   repo: string,
   path: string,
   token: string,
-): Promise<string> {
+): Promise<{ content: string; sha: string }> {
   const url = `https://api.github.com/repos/${repo}/contents/${encodeRepoPath(path)}`;
 
   const resp = await fetch(url, {
@@ -179,7 +180,7 @@ async function fetchFileContent(
     throw new Error(`GitHub Contents API error ${resp.status} for ${path}: ${text}`);
   }
 
-  const data = (await resp.json()) as { content: string; encoding: string };
+  const data = (await resp.json()) as { content: string; encoding: string; sha: string };
   if (data.encoding !== "base64") {
     throw new Error(`Unexpected encoding ${data.encoding} for ${path}`);
   }
@@ -189,7 +190,7 @@ async function fetchFileContent(
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new TextDecoder("utf-8").decode(bytes);
+  return { content: new TextDecoder("utf-8").decode(bytes), sha: data.sha };
 }
 
 // ── Deletion ────────────────────────────────────────────────
@@ -545,14 +546,13 @@ export async function handlePushEvent(
   // Process added/modified doc files
   for (const path of addedOrModified) {
     try {
-      const content = await fetchFileContent(repo, path, await githubReadToken(env));
+      const { content, sha } = await fetchFileContent(repo, path, await githubReadToken(env));
 
-      // Enabled ownership records the actual Git blob version of the fetched text.
-      // Default-off ingest keeps its existing HEAD commit stand-in.
-      const headSha = docSparseEnabled(env)
-        ? await gitBlobSha(content)
-        : (payload.head_commit as { id: string } | null)?.id ?? "unknown";
-      const result = await processAndUpsertDoc(env, storeStub, repo, path, content, headSha);
+      // The cron compares the stored value with the tree's blob SHA, so anything
+      // else here gets the doc embedded again (issue #417). Enabled ownership
+      // needs the hash of the decoded text, which `prepareSparseSource` checks.
+      const blobSha = docSparseEnabled(env) ? await gitBlobSha(content) : sha;
+      const result = await processAndUpsertDoc(env, storeStub, repo, path, content, blobSha);
 
       if (result.embedded) embedded++;
       if (result.failed) failed++;

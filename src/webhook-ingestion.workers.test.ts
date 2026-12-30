@@ -7,7 +7,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import worker from "./index.js";
+import { gitBlobSha } from "./doc-sparse.js";
 import { queryFts, type FtsFilter } from "./fts.js";
+import { pollDocs } from "./poller.js";
 import { computeBodyHash } from "./pipeline/hash.js";
 import {
   docVectorId,
@@ -62,8 +64,14 @@ beforeEach(() => {
       const content = files[url.slice(`${base}contents/`.length)];
       if (content !== undefined) {
         const binary = String.fromCharCode(...new TextEncoder().encode(content));
-        return Response.json({ encoding: "base64", content: btoa(binary) });
+        return Response.json({ sha: await gitBlobSha(content), encoding: "base64", content: btoa(binary) });
       }
+    }
+    if (url === `${base}git/trees/HEAD?recursive=1`) {
+      const tree = await Promise.all(Object.entries(files).map(async ([path, content]) => (
+        { path, type: "blob", sha: await gitBlobSha(content) }
+      )));
+      return Response.json({ sha: "tree", truncated: false, tree });
     }
     return new Response("not found", { status: 404 });
   });
@@ -455,6 +463,24 @@ describe("webhook ingestion R-7: push docs", () => {
     expect(await search("aardvark")).toEqual([id]);
     expect(vectors.get(id)!.metadata.doc_path).toBe(path);
     expect((await stored("doc", { path })).status).toBe(200);
+  });
+
+  it("leaves a pushed doc, with or without a BOM, unchanged for the next cron", async () => {
+    files = { "README.md": "aardvark", "docs/bom.md": "\uFEFFbuffalo" };
+    await push([commit("c1", { added: ["README.md", "docs/bom.md"] })]);
+    expect(embedded).toHaveLength(2);
+    // One read per doc and one for the commit: the SHA costs no extra call.
+    expect(githubReads).toHaveLength(3);
+    githubReads = [];
+
+    const cron = bindings();
+    await pollDocs(repo, cron as never, cron.ISSUE_STORE.get() as never);
+
+    expect(githubReads).toEqual([`https://api.github.com/repos/${repo}/git/trees/HEAD?recursive=1`]);
+    expect(embedded).toHaveLength(2);
+    for (const [path, content] of Object.entries(files)) {
+      expect(((await (await stored("doc", { path })).json()) as { blobSha: string }).blobSha, path).toBe(await gitBlobSha(content));
+    }
   });
 
   it("keeps a doc a later commit of the same push adds back", async () => {

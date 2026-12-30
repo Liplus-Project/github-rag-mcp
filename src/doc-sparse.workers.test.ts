@@ -56,7 +56,7 @@ describe('independent full sparse D1 index', () => {
     const body = 'legacyroute';
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url.includes('/git/trees/')) return Response.json({ tree: [{ path: 'route.md', type: 'blob', sha: 'tree-standin' }], sha: 'tree', truncated: false });
-      if (url.includes('/contents/')) return Response.json({ content: btoa(body), encoding: 'base64' });
+      if (url.includes('/contents/')) return Response.json({ sha: await gitBlobSha(body), content: btoa(body), encoding: 'base64' });
       if (url.includes('.wiki.git/info/refs')) return new Response('refs');
       if (url.endsWith('/wiki/_pages')) return new Response(`<a href="/${repo}/wiki/Home">Home</a>`);
       if (url.endsWith('/Home.md')) return new Response(body);
