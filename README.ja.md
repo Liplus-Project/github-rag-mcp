@@ -79,8 +79,8 @@ GitHub webhooks + GitHub API
 
 次を参照してください。
 
-- [docs/installation.md](docs/installation.md)
-- [docs/installation.ja.md](docs/installation.ja.md)
+- [docs/guides/installation.md](docs/guides/installation.md)
+- [docs/guides/installation.ja.md](docs/guides/installation.ja.md)
 
 ## Versioning
 
@@ -298,4 +298,4 @@ doc/wiki の全文 sparse source の準備は、既定で無効の運用者向�
 
 2つの sparse 運用者向け endpoint は、既存の Worker secret `GITHUB_TOKEN` を `GITHUB_TOKEN` ヘッダーに要求します（完全一致）。secret が未設定または空なら 401 を返し、専用 token と Authorization bearer の資格情報は拒否します。secret の追加登録は不要です。
 
-Worker 自身の GitHub 読み取りは、組織所有の GitHub App の秘密鍵を `GITHUB_APP_PRIVATE_KEY` に登録するとそのインストールトークンを使い、登録するまでは `GITHUB_TOKEN` を使う。手順は[設定手順](docs/installation.ja.md#worker-の-github-読み取り用の-github-app)を参照。
+Worker 自身の GitHub 読み取りは、組織所有の GitHub App の秘密鍵を `GITHUB_APP_PRIVATE_KEY` に登録するとそのインストールトークンを使い、登録するまでは `GITHUB_TOKEN` を使う。手順は[設定手順](docs/guides/installation.ja.md#worker-の-github-読み取り用の-github-app)を参照。

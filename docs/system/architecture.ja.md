@@ -68,7 +68,7 @@ dense の索引        FTS5 / BM25      IssueStore        bge-m3（埋め込み�
 | [全文索引](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/sparse-index.ja.md)、[文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md)、[関係グラフ](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/graph-expansion.ja.md) | [保存の構成](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/storage-architecture.ja.md)、[検索の構成](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/search-architecture.ja.md) | [検索の判断の理由](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/records/search-decisions.ja.md) |
 | [検索](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/hybrid-search.ja.md)、[再順位付け](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/rerank.ja.md)、[同一実体の集約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/entity-aggregation.ja.md)、[時系列スキャン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/activity-scan.ja.md)、[本文の取得](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/content-fetch.ja.md)、[検索の利用記録](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/feedback-memory.ja.md) | [検索の構成](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/search-architecture.ja.md) | [検索の判断の理由](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/records/search-decisions.ja.md) |
 | [MCP 提供面](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/mcp-surface.ja.md)、[Worker の OAuth 認可](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/oauth-authorization.ja.md)、[組織メンバーに限ったサインイン](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/org-membership.ja.md)、[ブリッジの認証](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/bridge-oauth.ja.md)、[Worker の GitHub 読み取り](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/worker-github-access.ja.md) | [接続と認証の構成](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/access-architecture.ja.md) | [接続と認証の判断の理由](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/records/access-decisions.ja.md) |
-| [リリース成果物の版と公開](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/release-packaging.ja.md) | [インストールガイド](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/installation.ja.md) | — |
+| [リリース成果物の版と公開](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/release-packaging.ja.md) | [インストールガイド](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/guides/installation.ja.md) | — |
 
 ## デプロイの前提
 
@@ -76,7 +76,7 @@ dense の索引        FTS5 / BM25      IssueStore        bge-m3（埋め込み�
 - `POLL_REPOS` に並べた複数の repository を 1 つのデプロイで追う。通常の設定の commit で増える。
 - D1 の schema は `migrations/` で管理する。番号の 0003 と 0004 は欠番で、使わない。
 - 使うのは Workers、Vectorize、D1、Workers AI、Durable Object（SQLite）、KV。managed の AI Search は使わない。
-- 導入の手順と設定値は [インストールガイド](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/installation.ja.md) にある。
+- 導入の手順と設定値は [インストールガイド](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/guides/installation.ja.md) にある。
 
 ## プラットフォームの制約と受け方
 

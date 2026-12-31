@@ -1,11 +1,18 @@
 # Nested docs published to the Wiki. One row: repository path, tab, Wiki slug (optional third column: SHA-256 of an existing Wiki page to adopt).
 # Format: Liplus-Project/liplus-language skills/operations-on-wiki-sync/SKILL.md "Page map".
+docs/guides/installation.ja.md	guides-installation.ja
+docs/guides/installation.md	guides-installation
+docs/records/abstention-evaluation-freeze.ja.md	records-abstention-evaluation-freeze.ja
+docs/records/abstention-reader-results.ja.md	records-abstention-reader-results.ja
+docs/records/abstention-replay.ja.md	records-abstention-replay.ja
 docs/records/access-decisions.ja.md	records-access-decisions.ja
 docs/records/access-decisions.md	records-access-decisions
+docs/records/document-tail-replay.ja.md	records-document-tail-replay.ja
 docs/records/ingestion-decisions.ja.md	records-ingestion-decisions.ja
 docs/records/ingestion-decisions.md	records-ingestion-decisions
 docs/records/search-decisions.ja.md	records-search-decisions.ja
 docs/records/search-decisions.md	records-search-decisions
+docs/records/unresolved-source-investigation.ja.md	records-unresolved-source-investigation.ja
 docs/requirements/activity-scan.ja.md	requirements-activity-scan.ja
 docs/requirements/activity-scan.md	requirements-activity-scan
 docs/requirements/bridge-oauth.ja.md	requirements-bridge-oauth.ja
