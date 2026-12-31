@@ -9,6 +9,7 @@ import type { Env, DocRecord } from './types.js';
 import { handlePushEvent } from './webhook.js';
 import { pollDocs, pollWiki } from './poller.js';
 import { docVectorId, wikiDocVectorId } from './pipeline/vector-id.js';
+import { queryMatchedFts, resolveMatchedContexts } from './matched-context.js';
 
 beforeAll(async () => { await applyD1Migrations(env.DB_FTS, env.TEST_MIGRATIONS); });
 afterEach(() => vi.unstubAllGlobals());
@@ -465,7 +466,7 @@ ${btoa(String.fromCharCode(...pkcs8.slice(26)))}
   });
 });
 
-describe('sources that are not valid UTF-8', () => {
+describe('sources with a BOM or bytes that are not UTF-8', () => {
   // Each character is one source byte. The tail lies beyond the prefix ceiling.
   const INVALID = '\xef\xbb\xbfhead\xff\xc3(\r\n' + 'prefix '.repeat(1400) + 'tailneedle\xfe';
   const bytesOf = (binary: string) => Uint8Array.from(binary, c => c.charCodeAt(0));
@@ -595,6 +596,59 @@ describe('sources that are not valid UTF-8', () => {
     expect(await row(await docVectorId(repo, 'bad.md'))).toMatchObject({ coverage: 'full', reason: '', raw: `bad.md\n\n${body}`,
       source_version: await blobShaOf(binary), source_hash: await blobShaOf(binary), body_hash: await sha256Hex(body) });
   });
+
+  // Ingest drops one BOM, so a second one belongs to the prefix. The prefix ceiling cuts the filler.
+  const BOM = '\xef\xbb\xbf';
+  const BOM_DOC = `${BOM}headneedle\r\n${'prefix '.repeat(1400)}bomtail`;
+  const ingest = async (first: string, repo: string, live: Env) => first === 'push' ? void await push(repo, live) : void await pollDocs(repo, live, store());
+  const storedVersion = async (repo: string) => (await (await store().fetch(
+    new Request(`http://store/doc?repo=${encodeURIComponent(repo)}&path=bad.md`))).json() as DocRecord).blobSha;
+  /** The full text is the original, BOM included, and a term behind the prefix returns an excerpt of it. */
+  async function expectFullText(repo: string, binary: string) {
+    const id = await docVectorId(repo, 'bad.md');
+    const raw = `bad.md\n\n${new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytesOf(binary))}`;
+    expect(await row(id)).toMatchObject({ coverage: 'full', raw, source_version: await blobShaOf(binary), source_hash: await blobShaOf(binary) });
+    for (const term of ['headneedle', 'bomtail']) {
+      const found = await queryMatchedFts(env.DB_FTS, term, 10, { repo, type: 'doc' });
+      expect(found.hits.map(h => h.vectorId)).toEqual([id]);
+      const context = (await resolveMatchedContexts(env.DB_FTS, [id], found.sources)).get(id)?.matched_context;
+      expect(context?.text).toContain(term);
+      expect(context?.text).toBe(raw.slice(context!.start, context!.end));
+    }
+  }
+
+  for (const [kind, binary] of [['one BOM', BOM_DOC], ['two BOMs', BOM + BOM_DOC]]) for (const first of ['cron', 'push']) {
+    const name = `${kind.replace(' ', '-')}-${first}`;
+    it(`indexes the same prefix of a doc with ${kind} through ${first} with full text on and off, and does not fetch it again`, async () => {
+      const content = prepareEmbeddingInput('bad.md', new TextDecoder().decode(bytesOf(binary)));
+      for (const enabled of [false, true]) {
+        const repo = `bom/${name}-${enabled}`; const live = runtime(enabled);
+        mockGitHub(repo, { 'bad.md': binary });
+        await ingest(first, repo, live);
+        expect((await prefix(await docVectorId(repo, 'bad.md'))).content).toBe(content);
+        expect(JSON.stringify(vi.mocked(live.AI.run).mock.calls)).toContain(JSON.stringify(content));
+        expect(await storedVersion(repo)).toBe(await blobShaOf(binary));
+        vi.mocked(fetch).mockClear();
+        await pollDocs(repo, live, store());
+        expect(vi.mocked(fetch).mock.calls).toHaveLength(1);
+        expect(live.AI.run).toHaveBeenCalledTimes(1);
+        if (enabled) await expectFullText(repo, binary);
+      }
+    });
+
+    it(`prepares a doc with ${kind} that ${first} ingested while full text was off`, async () => {
+      const repo = `bom/prepare-${name}`; const off = runtime(false);
+      const id = await docVectorId(repo, 'bad.md');
+      mockGitHub(repo, { 'bad.md': binary });
+      await ingest(first, repo, off);
+      const { content } = await prefix(id);
+      const opts = { repo, type: 'doc' as const, apply: true };
+      expect(await backfillDocSparse(off, opts)).toMatchObject({ source_bytes: binary.length, results: [{ status: 'success' }] });
+      expect(await prefix(id)).toMatchObject({ content, source_version: await blobShaOf(binary) });
+      await expectFullText(repo, binary);
+      expect((await backfillDocSparse(off, opts)).results[0].status).toBe('unchanged');
+    });
+  }
 });
 
 describe('a valid wiki page with a BOM', () => {

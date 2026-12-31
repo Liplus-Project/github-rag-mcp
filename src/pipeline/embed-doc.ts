@@ -27,9 +27,10 @@ import type { UpsertResult } from "./types.js";
  * @param storeStub - Durable Object stub for IssueStore
  * @param repo - Repository in "owner/repo" format
  * @param path - File path within the repo (e.g. "docs/0-requirements.md")
- * @param content - Decoded file content
+ * @param content - Decoded file content without a leading BOM; the prefix and the embedding are built from it
  * @param blobSha - Git blob SHA for this version of the file
  * @param invalidUtf8 - `content` stands in for bytes that are not UTF-8, so no full text is kept
+ * @param original - Text the full text keeps: `content` with the BOM the file starts with
  * @returns UpsertResult indicating what happened
  */
 export async function processAndUpsertDoc(
@@ -40,6 +41,7 @@ export async function processAndUpsertDoc(
   content: string,
   blobSha: string,
   invalidUtf8 = false,
+  original = content,
 ): Promise<UpsertResult> {
   const now = new Date().toISOString();
 
@@ -85,7 +87,7 @@ export async function processAndUpsertDoc(
       docPath: path,
       content: embeddingInput,
       sourceVersion: blobSha,
-    }, path, content, invalidUtf8);
+    }, path, original, invalidUtf8);
 
     // Upsert doc record into store
     const record: DocRecord = {

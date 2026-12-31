@@ -1,4 +1,4 @@
-import { docSparseEnabled, gitBlobSha, isValidUtf8 } from "./doc-sparse.js";
+import { docSourceText, docSparseEnabled, gitBlobSha } from "./doc-sparse.js";
 /**
  * GitHub webhook receiver — signature verification, IP allowlist, and event routing.
  *
@@ -550,13 +550,14 @@ export async function handlePushEvent(
       const { content, bytes, sha } = await fetchFileContent(repo, path, await githubReadToken(env));
 
       // The cron compares the stored value with the tree's blob SHA, so anything
-      // else here gets the doc embedded again (issue #417). Enabled ownership
-      // needs the hash of the decoded text, which `prepareSparseSource` checks, or
-      // of the source bytes when the text stands in for bytes that are not UTF-8.
-      const enabled = docSparseEnabled(env);
-      const invalidUtf8 = enabled && !isValidUtf8(bytes);
-      const blobSha = enabled ? await gitBlobSha(invalidUtf8 ? bytes : content) : sha;
-      const result = await processAndUpsertDoc(env, storeStub, repo, path, content, blobSha, invalidUtf8);
+      // else here gets the doc embedded again (issue #417). With full text on, it
+      // is the hash of the source bytes, which the decoded text cannot give for a
+      // BOM (issue #433) or for bytes that are not UTF-8.
+      const source = docSparseEnabled(env) ? docSourceText(bytes) : undefined;
+      const blobSha = source ? await gitBlobSha(bytes) : sha;
+      const result = await processAndUpsertDoc(
+        env, storeStub, repo, path, content, blobSha, source?.invalidUtf8, source?.original,
+      );
 
       if (result.embedded) embedded++;
       if (result.failed) failed++;

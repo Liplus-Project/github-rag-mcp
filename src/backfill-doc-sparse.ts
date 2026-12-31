@@ -6,7 +6,7 @@ import { prepareEmbeddingInput, sha256Hex } from './pipeline/hash.js';
 import {
   DOC_SPARSE_INDEX_VERSION, gitBlobSha, prepareSparseSource,
   sparseSourceStatement, type PrefixSnapshot,
-  prefixSnapshotGuard, isValidUtf8, wikiSourceText, type SourceText,
+  prefixSnapshotGuard, docSourceText, wikiSourceText, type SourceText,
 } from './doc-sparse.js';
 
 export const MAX_BACKFILL_BYTES = 1024 * 1024;
@@ -72,7 +72,7 @@ async function readBounded(response: Response, limit: number): Promise<Uint8Arra
   return bytes;
 }
 
-/** Fetch a blob whose bytes hash to `sha`. Bytes that are not UTF-8 are replaced as default ingest does. */
+/** Fetch a blob whose bytes hash to `sha`. */
 export async function fetchDocBlob(repo: string, sha: string, token: string, maxBytes?: number, fetcher: Fetcher = fetch): Promise<SourceText> {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new SourceVersionError('Not a Git blob SHA');
   const response = await fetcher(`https://api.github.com/repos/${repo}/git/blobs/${sha}`, {
@@ -92,8 +92,7 @@ export async function fetchDocBlob(repo: string, sha: string, token: string, max
   if (maxBytes !== undefined && binary.length > maxBytes) throw new SourceLimitError('Decoded source byte limit');
   const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
   if (await gitBlobSha(bytes) !== sha) throw new SourceVersionError('Blob body version mismatch');
-  const invalidUtf8 = !isValidUtf8(bytes);
-  return { body: new TextDecoder('utf-8', { fatal: false, ignoreBOM: !invalidUtf8 }).decode(bytes), byteLength: bytes.byteLength, invalidUtf8 };
+  return docSourceText(bytes);
 }
 
 type SnapshotRow = PrefixSnapshot & { rid: number; source_revision: number; prepared_version: string | null; prepared_index: string | null; prepared_at: string | null; prepared_revision: number | null };
@@ -173,7 +172,7 @@ export async function backfillDocSparse(env: Env, opts: SparseBackfillOptions) {
         results.push({ vector_id: prefix.vector_id, source_version: version, status: 'conflict', reason: 'source_prefix_version' });
         nextCursor = prefix.rid; continue;
       }
-      const source = await prepareSparseSource(prefix.vector_id, prefix.type, prefix.doc_path, body, version, prefix.indexed_at, text.invalidUtf8);
+      const source = await prepareSparseSource(prefix.vector_id, prefix.type, prefix.doc_path, text.original, version, prefix.indexed_at, text.invalidUtf8);
       // A DO version read cannot form a cross-database transaction. The D1 CAS below
       // protects against concurrent prefix update/delete; this read rejects store changes too.
       const current = await readStore(store, prefix);
