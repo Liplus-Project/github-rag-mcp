@@ -32,7 +32,7 @@ beforeEach(() => {
   vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network in this test"));
   bindings = {
     ...env,
-    GITHUB_TOKEN: TOKEN,
+    ADMIN_TOKEN: TOKEN,
     AI: {
       run: async (model: string) => {
         aiCalls.push(model);
@@ -164,7 +164,7 @@ describe("/admin/backfill-edges for the wiki", () => {
     const response = await worker.fetch(
       new Request(`https://rag.example.com/admin/backfill-edges?${query}`, {
         method: "POST",
-        headers: { GITHUB_TOKEN: TOKEN },
+        headers: { ADMIN_TOKEN: TOKEN },
       }),
       bindings as never,
       ctx,

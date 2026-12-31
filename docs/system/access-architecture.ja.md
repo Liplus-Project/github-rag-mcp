@@ -24,7 +24,8 @@ MCP クライアント ── stdio（2025 系・SDK v1）── ブリッジ �
 | 利用者の GitHub token | MCP ツールの GitHub 読み取り（`include_content`） | grant の props（KV） | GitHub の決まり |
 | App のインストールトークン | cron・push webhook・修復の GitHub 読み取り、組織の判定 | isolate のメモリだけ | GitHub が 1 時間。失効の 5 分前まで使う |
 | App の JWT | インストールトークンの取得 | 保存しない | 9 分。発行時刻は 60 秒前にする |
-| `GITHUB_TOKEN` | 鍵が無いときの読み取り、管理 endpoint の認証 | Worker secret | — |
+| `GITHUB_TOKEN` | 鍵が無いときの読み取り | Worker secret | — |
+| `ADMIN_TOKEN` | 管理 endpoint の認証。ほかの物は開けない | Worker secret、呼ぶ側の環境変数 | 入れ替えるまで |
 | `GITHUB_WEBHOOK_SECRET` | webhook の署名 | Worker secret | — |
 | `GITHUB_CLIENT_SECRET` | GitHub の code の交換、同意の token の鍵 | Worker secret | — |
 

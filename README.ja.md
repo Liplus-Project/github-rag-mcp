@@ -296,6 +296,6 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 
 doc/wiki の全文 sparse source の準備は、既定で無効の運用者向け基盤で、通常の検索からは独立しています。[要求](docs/requirements/document-full-text.ja.md)と[有界の plan/apply 手順](docs/guides/installation.ja.md#docwiki-全文-sparse-準備)を参照してください。運用者による準備と有効化より先に migration 0009 を適用します。既定で無効のままの ingest と検索は、0009 がなくても使えます。
 
-2つの sparse 運用者向け endpoint は、既存の Worker secret `GITHUB_TOKEN` を `GITHUB_TOKEN` ヘッダーに要求します（完全一致）。secret が未設定または空なら 401 を返し、専用 token と Authorization bearer の資格情報は拒否します。secret の追加登録は不要です。
+管理 endpoint（`/admin/*`）はすべて、Worker secret `ADMIN_TOKEN` と同じ値を `ADMIN_TOKEN` ヘッダーに要求します（完全一致）。secret が未設定または空なら 401 を返します。`GITHUB_TOKEN` と Authorization bearer の資格情報は受け入れません。[設定手順](docs/guides/installation.ja.md#管理-endpoint-の合言葉)を参照してください。
 
 Worker 自身の GitHub 読み取りは、組織所有の GitHub App の秘密鍵を `GITHUB_APP_PRIVATE_KEY` に登録するとそのインストールトークンを使い、登録するまでは `GITHUB_TOKEN` を使う。手順は[設定手順](docs/guides/installation.ja.md#worker-の-github-読み取り用の-github-app)を参照。

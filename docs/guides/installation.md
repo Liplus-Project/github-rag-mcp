@@ -142,6 +142,7 @@ Set these secrets in Cloudflare:
 - `GITHUB_CLIENT_SECRET`
 - `GITHUB_TOKEN`
 - `GITHUB_WEBHOOK_SECRET`
+- `ADMIN_TOKEN` (see [Token for the admin endpoints](#token-for-the-admin-endpoints))
 
 Example:
 
@@ -152,7 +153,47 @@ echo "<github-token>" | wrangler secret put GITHUB_TOKEN
 echo "<webhook-secret>" | wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
-`GITHUB_TOKEN` authenticates the admin endpoints. It is also the token the Worker reads GitHub with until the GitHub App below is configured.
+`GITHUB_TOKEN` is the token the Worker reads GitHub with until the GitHub App below is configured.
+
+### Token for the admin endpoints
+
+Every admin endpoint (`/admin/*`) runs only when the `ADMIN_TOKEN` header exactly equals the Worker secret `ADMIN_TOKEN`. While the secret is unset or empty, they all answer 401. `GITHUB_TOKEN` and Authorization bearer credentials are not accepted. Use a random value made for this purpose only, never a GitHub token. A human performs these steps. Never put the value in chat, an issue, a commit, a configuration file or `[vars]`.
+
+1. Make a random value and register it as the Worker secret, from the repository root. The commands leave it in the clipboard without printing it.
+
+   ```powershell
+   $bytes = New-Object byte[] 32
+   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+   $adminToken = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+   $adminToken | npx wrangler secret put ADMIN_TOKEN
+   Set-Clipboard $adminToken
+   ```
+
+   ```bash
+   admin_token="$(openssl rand -hex 32)"
+   printf %s "$admin_token" | npx wrangler secret put ADMIN_TOKEN
+   printf %s "$admin_token" | pbcopy   # Windows: clip.exe / Linux: xclip -selection clipboard
+   ```
+
+   `wrangler secret put` can refuse for the reason given in step 4 of the next section.
+
+2. Put the same value in the environment variable `ADMIN_TOKEN` of whatever calls the endpoints. Use a place that stores it encrypted, such as the environment variables of a Pullcept seat. A process already running does not see a new variable, so restart it.
+3. Clear the clipboard and close the shell that made the value.
+4. Check with a call that changes nothing, such as the `dry_run=true` below: 200 with the header, 401 without it.
+
+Send the header by naming the variable, so that the value does not end up in the command line or its history:
+
+```powershell
+Invoke-RestMethod -Method Post -Headers @{ ADMIN_TOKEN = $env:ADMIN_TOKEN } `
+  -Uri 'https://<your-worker>.workers.dev/admin/purge-repo?repo=owner/old-name&dry_run=true'
+```
+
+```bash
+printf 'ADMIN_TOKEN: %s' "$ADMIN_TOKEN" | curl -X POST -H @- \
+  'https://<your-worker>.workers.dev/admin/purge-repo?repo=owner/old-name&dry_run=true'
+```
+
+To replace the value, repeat the steps. The old value stops working as soon as the new one is registered, so callers get 401 until their variable is updated. If the value may have leaked, replace it at once. To close the admin endpoints altogether, run `npx wrangler secret delete ADMIN_TOKEN`.
 
 ### GitHub App for the Worker's GitHub reads
 
@@ -256,7 +297,7 @@ POST /admin/reset-hashes?repo=owner/repo
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 It covers every type in the repository (issues / PRs, releases, comments, reviews, docs, Wiki, commit diffs) and re-embeds all of it. The full-text rows disappear at once, and later crons bring them back within their per-run caps. Commit diffs walk back at most 5 commits an hour, so a repository with a long history takes days. Meanwhile vector search keeps its existing rows.
 
@@ -290,7 +331,7 @@ Parameters:
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 Operational notes:
 
@@ -322,7 +363,7 @@ Parameters:
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 Response:
 
@@ -355,7 +396,7 @@ Parameters:
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 Response:
 
@@ -412,7 +453,7 @@ Paths already deleted from the repository. Their legacy IDs cannot be enumerated
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 Response:
 
@@ -453,7 +494,7 @@ Parameters:
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 Response:
 
@@ -494,7 +535,7 @@ Parameters:
 
 Authentication:
 
-- send the same `GITHUB_TOKEN` value in the `GITHUB_TOKEN` header
+- send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header (section 5)
 
 Response:
 
@@ -601,7 +642,7 @@ This prepares text beyond the ingest ceiling (8000 characters) so that `doc_cont
 
 3. Keep `DOC_SPARSE_CONTEXT_ENABLED = "false"` while preparing. Prepared sources can be searched with `matched` even while it is `false`.
 
-Send the existing Worker secret value in the `GITHUB_TOKEN` header to both endpoints. Only an exact match is accepted, and an unset or empty secret returns 401. Dedicated tokens and Authorization bearer credentials are not accepted. No additional secret is needed. Doc originals are fetched with the Worker's GitHub read token (section 5). Keep secret values out of configuration files, the repository and chat.
+Send the Worker's `ADMIN_TOKEN` value in the `ADMIN_TOKEN` header to both endpoints (section 5). Doc originals are fetched with the Worker's GitHub read token (section 5). Keep secret values out of configuration files, the repository and chat.
 
 ### Prepare
 

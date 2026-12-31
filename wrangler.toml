@@ -77,9 +77,11 @@ crons = ["0 * * * *", "15 * * * *", "30 * * * *", "45 * * * *"]
 # Required secrets (set via `wrangler secret put <NAME>`):
 # GITHUB_CLIENT_ID      — GitHub App OAuth client ID
 # GITHUB_CLIENT_SECRET   — GitHub App OAuth client secret
-# GITHUB_TOKEN           — admin endpoint authentication (GITHUB_TOKEN header); also the
-#                          GitHub read token while GITHUB_APP_PRIVATE_KEY is not registered
+# GITHUB_TOKEN           — GitHub read token while GITHUB_APP_PRIVATE_KEY is not registered
 # GITHUB_WEBHOOK_SECRET  — webhook signature verification
+# ADMIN_TOKEN            — admin endpoint authentication (ADMIN_TOKEN header). A random value of
+#                          its own, never a GitHub token. While unset, every admin endpoint
+#                          answers 401. Procedure: docs/guides/installation.md, section 5.
 # Optional secret:
 # GITHUB_APP_PRIVATE_KEY — private key (PEM) of the GitHub App named in [vars]. Registering it
 #                          switches GitHub reads to that App's installation token, with no

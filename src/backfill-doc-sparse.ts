@@ -1,4 +1,5 @@
 import type { Env, DocRecord, WikiDocRecord } from './types.js';
+import { isAdminRequest } from './admin-auth.js';
 import { githubReadToken } from './github-app-auth.js';
 import type { Fetcher } from './run-budget.js';
 import { prepareEmbeddingInput, sha256Hex } from './pipeline/hash.js';
@@ -10,8 +11,7 @@ import {
 
 export const MAX_BACKFILL_BYTES = 1024 * 1024;
 export async function handleDocSparseAdmin(request: Request, env: Env): Promise<Response> {
-  if (!env.GITHUB_TOKEN?.trim()
-    || request.headers.get('GITHUB_TOKEN') !== env.GITHUB_TOKEN) {
+  if (!isAdminRequest(request, env)) {
     return new Response('Unauthorized', { status: 401 });
   }
   const url = new URL(request.url);
