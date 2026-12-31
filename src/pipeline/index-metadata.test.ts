@@ -5,8 +5,8 @@ import { processAndUpsertCommitDiff } from "./embed-diff.js";
 import { processAndUpsertDoc, processAndUpsertWikiDoc } from "./embed-doc.js";
 import { processAndUpsertIssue, type GitHubIssueData } from "./embed-issue.js";
 import { processAndUpsertRelease } from "./embed-release.js";
-import installation from "../../docs/installation.md?raw";
-import installationJa from "../../docs/installation.ja.md?raw";
+import installation from "../../docs/guides/installation.md?raw";
+import installationJa from "../../docs/guides/installation.ja.md?raw";
 
 const REPO = "acme/widgets";
 const CREATED = "2026-01-01T00:00:00Z";

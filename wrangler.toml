@@ -83,7 +83,7 @@ crons = ["0 * * * *", "15 * * * *", "30 * * * *", "45 * * * *"]
 # Optional secret:
 # GITHUB_APP_PRIVATE_KEY — private key (PEM) of the GitHub App named in [vars]. Registering it
 #                          switches GitHub reads to that App's installation token, with no
-#                          fallback to GITHUB_TOKEN. Procedure: docs/installation.md, section 5.
+#                          fallback to GITHUB_TOKEN. Procedure: docs/guides/installation.md, section 5.
 
 # Environment variables
 [vars]

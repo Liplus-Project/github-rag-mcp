@@ -163,7 +163,7 @@ The browser callback never leaves your machine; the authorization code is delive
 ## Links
 
 - Source and architecture: <https://github.com/Liplus-Project/github-rag-mcp>
-- Self-hosting the Worker: [docs/installation.md](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/installation.md)
+- Self-hosting the Worker: [docs/guides/installation.md](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/guides/installation.md)
 - Architecture and requirements by feature: [docs/system/architecture.md](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/architecture.md)
 - Issue tracker: <https://github.com/Liplus-Project/github-rag-mcp/issues>
 

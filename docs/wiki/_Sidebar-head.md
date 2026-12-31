@@ -1,17 +1,18 @@
 **github-rag-mcp**
 
 - [[Home]]
-- Installation: [[EN|installation]] / [[JA|installation.ja]]
+- Installation: [[EN|guides-installation]] / [[JA|guides-installation.ja]]
+- Former installation page (where each section moved): [[EN|installation]] / [[JA|installation.ja]]
 - Former requirements page (where each section moved): [[EN|0-requirements]] / [[JA|0-requirements.ja]]
 - Memory Philosophy: [[EN|1-memory-philosophy]] / [[JA|1-memory-philosophy.ja]]
 - Feedback Memory: [[EN|2-feedback-memory]] / [[JA|2-feedback-memory.ja]]
-- Unresolved Source Investigation: [[JA|3-unresolved-source-investigation.ja]]
-- Offline Abstention Replay: [[JA|4-abstention-replay.ja]]
-- Offline Document Tail Replay: [[JA|5-document-tail-replay.ja]]
+- Unresolved Source Investigation (moved): [[JA|3-unresolved-source-investigation.ja]]
+- Offline Abstention Replay (moved): [[JA|4-abstention-replay.ja]]
+- Offline Document Tail Replay (moved): [[JA|5-document-tail-replay.ja]]
 - Full Sparse Sources: [[JA|6-full-sparse-sources.ja]]
 - Matched Document Context: [[JA|7-matched-context.ja]]
-- Abstention Evaluation Freeze: [[JA|8-abstention-evaluation-freeze.ja]]
-- Abstention Reader Results: [[JA|9-abstention-reader-results.ja]]
+- Abstention Evaluation Freeze (moved): [[JA|8-abstention-evaluation-freeze.ja]]
+- Abstention Reader Results (moved): [[JA|9-abstention-reader-results.ja]]
 
 **Requirements pages**
 
@@ -49,3 +50,11 @@
 - Access: [[EN|records-access-decisions]] / [[JA|records-access-decisions.ja]]
 - Ingestion: [[EN|records-ingestion-decisions]] / [[JA|records-ingestion-decisions.ja]]
 - Search: [[EN|records-search-decisions]] / [[JA|records-search-decisions.ja]]
+
+**Investigation and evaluation records**
+
+- Unresolved Source Investigation: [[JA|records-unresolved-source-investigation.ja]]
+- Offline Abstention Replay: [[JA|records-abstention-replay.ja]]
+- Offline Document Tail Replay: [[JA|records-document-tail-replay.ja]]
+- Abstention Evaluation Freeze: [[JA|records-abstention-evaluation-freeze.ja]]
+- Abstention Reader Results: [[JA|records-abstention-reader-results.ja]]

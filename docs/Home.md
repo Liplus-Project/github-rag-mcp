@@ -78,7 +78,7 @@ Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranke
 
 ## インストール
 
-完全なセットアップガイドは [[インストールガイド|installation.ja]] を参照。
+完全なセットアップガイドは [[インストールガイド|guides-installation.ja]] を参照。
 
 ## サポートドキュメント
 
@@ -88,7 +88,7 @@ Hybrid search の戻り値には RRF fused score、dense / sparse rank、reranke
 ## Pages
 
 - Home: [[EN|Home]]（現状 ja のみ）
-- Installation: [[EN|installation]] / [[JA|installation.ja]]
+- Installation: [[EN|guides-installation]] / [[JA|guides-installation.ja]]
 - 旧要求仕様（移した先の案内）: [[EN|0-requirements]] / [[JA|0-requirements.ja]]
 - Overall architecture: [[EN|system-architecture]] / [[JA|system-architecture.ja]]
 - Memory Philosophy: [[EN|1-memory-philosophy]] / [[JA|1-memory-philosophy.ja]]
