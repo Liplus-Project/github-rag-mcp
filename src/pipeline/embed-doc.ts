@@ -29,6 +29,7 @@ import type { UpsertResult } from "./types.js";
  * @param path - File path within the repo (e.g. "docs/0-requirements.md")
  * @param content - Decoded file content
  * @param blobSha - Git blob SHA for this version of the file
+ * @param invalidUtf8 - `content` stands in for bytes that are not UTF-8, so no full text is kept
  * @returns UpsertResult indicating what happened
  */
 export async function processAndUpsertDoc(
@@ -38,6 +39,7 @@ export async function processAndUpsertDoc(
   path: string,
   content: string,
   blobSha: string,
+  invalidUtf8 = false,
 ): Promise<UpsertResult> {
   const now = new Date().toISOString();
 
@@ -83,7 +85,7 @@ export async function processAndUpsertDoc(
       docPath: path,
       content: embeddingInput,
       sourceVersion: blobSha,
-    }, path, content);
+    }, path, content, invalidUtf8);
 
     // Upsert doc record into store
     const record: DocRecord = {
@@ -128,6 +130,7 @@ export async function processAndUpsertDoc(
  * @param extension   Markup file extension that serves the page (e.g., "md", "markdown", "org")
  * @param content     Raw markup content fetched from raw.githubusercontent.com/wiki
  * @param wikiSlugs   Every page the wiki lists now, so a mention of one not yet indexed is linked
+ * @param invalidUtf8 `content` stands in for bytes that are not UTF-8, so no full text is kept
  * @returns UpsertResult indicating what happened
  */
 export async function processAndUpsertWikiDoc(
@@ -138,6 +141,7 @@ export async function processAndUpsertWikiDoc(
   extension: string,
   content: string,
   wikiSlugs: string[] = [],
+  invalidUtf8 = false,
 ): Promise<UpsertResult> {
   const now = new Date().toISOString();
 
@@ -186,7 +190,7 @@ export async function processAndUpsertWikiDoc(
       docPath: pageName,
       content: embeddingInput,
       sourceVersion: contentHash,
-    }, pageName, content);
+    }, pageName, content, invalidUtf8);
 
     // Extract + index graph "mention" edges to other wiki pages in this repo.
     // Additive: the default retrieval path never reads these. Failures here must
@@ -226,14 +230,14 @@ export async function processAndUpsertWikiDoc(
   }
 }
 
-async function writeDocFts(env: Env, row: FtsUpsertRow, path: string, body: string): Promise<void> {
+async function writeDocFts(env: Env, row: FtsUpsertRow, path: string, body: string, invalidUtf8: boolean): Promise<void> {
   if (!docSparseEnabled(env)) {
     // Preserve the pre-0009 SQL shape as well as the default-off request count.
     await upsertFtsRow(env.DB_FTS, { ...row, sourceVersion: undefined });
     return;
   }
   const indexedAt = new Date().toISOString();
-  const source = await prepareSparseSource(row.vectorId, row.type as 'doc' | 'wiki_doc', path, body, row.sourceVersion!, indexedAt);
+  const source = await prepareSparseSource(row.vectorId, row.type as 'doc' | 'wiki_doc', path, body, row.sourceVersion!, indexedAt, invalidUtf8);
   const result = await env.DB_FTS.batch([
     prepareFtsRow(env.DB_FTS, row, indexedAt),
     sparseSourceStatement(env.DB_FTS, source, {

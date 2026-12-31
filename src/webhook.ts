@@ -1,4 +1,4 @@
-import { docSparseEnabled, gitBlobSha } from "./doc-sparse.js";
+import { docSparseEnabled, gitBlobSha, isValidUtf8 } from "./doc-sparse.js";
 /**
  * GitHub webhook receiver — signature verification, IP allowlist, and event routing.
  *
@@ -155,14 +155,15 @@ function isDocFile(path: string): boolean {
 
 /**
  * Fetch file content via GitHub Contents API.
- * Returns the decoded UTF-8 text and the blob SHA GitHub reports for it. The
- * SHA cannot be recomputed from the text: decoding strips a BOM (issue #417).
+ * Returns the decoded UTF-8 text, its source bytes and the blob SHA GitHub reports
+ * for it. The SHA cannot be recomputed from the text: decoding strips a BOM (issue
+ * #417) and replaces bytes that are not UTF-8 (issue #427).
  */
 async function fetchFileContent(
   repo: string,
   path: string,
   token: string,
-): Promise<{ content: string; sha: string }> {
+): Promise<{ content: string; bytes: Uint8Array; sha: string }> {
   const url = `https://api.github.com/repos/${repo}/contents/${encodeRepoPath(path)}`;
 
   const resp = await fetch(url, {
@@ -190,7 +191,7 @@ async function fetchFileContent(
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return { content: new TextDecoder("utf-8").decode(bytes), sha: data.sha };
+  return { content: new TextDecoder("utf-8").decode(bytes), bytes, sha: data.sha };
 }
 
 // ── Deletion ────────────────────────────────────────────────
@@ -546,13 +547,16 @@ export async function handlePushEvent(
   // Process added/modified doc files
   for (const path of addedOrModified) {
     try {
-      const { content, sha } = await fetchFileContent(repo, path, await githubReadToken(env));
+      const { content, bytes, sha } = await fetchFileContent(repo, path, await githubReadToken(env));
 
       // The cron compares the stored value with the tree's blob SHA, so anything
       // else here gets the doc embedded again (issue #417). Enabled ownership
-      // needs the hash of the decoded text, which `prepareSparseSource` checks.
-      const blobSha = docSparseEnabled(env) ? await gitBlobSha(content) : sha;
-      const result = await processAndUpsertDoc(env, storeStub, repo, path, content, blobSha);
+      // needs the hash of the decoded text, which `prepareSparseSource` checks, or
+      // of the source bytes when the text stands in for bytes that are not UTF-8.
+      const enabled = docSparseEnabled(env);
+      const invalidUtf8 = enabled && !isValidUtf8(bytes);
+      const blobSha = enabled ? await gitBlobSha(invalidUtf8 ? bytes : content) : sha;
+      const result = await processAndUpsertDoc(env, storeStub, repo, path, content, blobSha, invalidUtf8);
 
       if (result.embedded) embedded++;
       if (result.failed) failed++;

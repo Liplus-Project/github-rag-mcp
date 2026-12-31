@@ -669,7 +669,7 @@ POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc
 |---|---|---|
 | `success` | 全文を準備した（計画では、できる） | 進む。`prefix_version_repair: true` は、索引の行に残った古い版も直す印 |
 | `unchanged` | 同じ版で準備済み | 進む |
-| `out_of_range` | 上限を超え、先頭だけの扱い | 進む。次の版か `force=true` で判定し直す |
+| `out_of_range` | 上限を超えたか、UTF-8 として不正（`invalid_utf8`）で、先頭だけの扱い | 進む。次の版か `force=true` で判定し直す |
 | `missing` | 記録か GitHub の原文が無い | 進む。直した後、`cursor` を手前に戻して呼び直す |
 | `conflict` | 版か先頭が一致しない、または確かめられない | 同上。`source_byte_limit_unverified` は、始めの予算でも原文が収まらず、その回の残りの取得を止めた印 |
 | `retryable_error` | 取得か書き込みの失敗。`byte_budget_deferred` は残りの予算が足りなかっただけ | その資料の手前に留まる。同じ `cursor` で呼び直す |

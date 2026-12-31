@@ -114,8 +114,8 @@ ETag の据え置きは、release と文書では前に保存した ETag を残�
 **有効にした取り込み**（`DOC_SPARSE_CONTEXT_ENABLED = "true"`）
 
 - 先頭の行と全文の行を 1 つの D1 batch で書き、成功した後で `IssueStore` の記録の版を進める。失敗の拾い方は下の「失敗の残り方」の、文書と Wiki の行のとおり。
-- 上限を超えた資料は失敗ではなく、処理済みとして記録の版が進む。
-- 版は、文書の cron では tree の blob SHA で、Git Blob API から取った原文の hash がそれと一致することを確かめる。push では contents API から取った本文から blob SHA を計算する。Wiki は本文の SHA-256 を使う。
+- 上限を超えた資料と、原文が UTF-8 として不正な資料は失敗ではなく、処理済みとして記録の版が進む。
+- 版は、文書の cron では tree の blob SHA で、Git Blob API から取った原文の hash がそれと一致することを確かめる。push では contents API から取った本文から、UTF-8 として不正なら元のバイト列から、blob SHA を計算する。Wiki は、不正なバイトを置き換えた本文の SHA-256 を使う。
 - 無効のときは全文の行も `search_docs.source_version` も書かない。準備済みの資料が更新されると、記録の版だけが進み、`source_version` は前の版のまま残る。
 
 **運用者の準備**（`POST /admin/backfill-doc-sparse`）

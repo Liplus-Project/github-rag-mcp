@@ -114,8 +114,8 @@ Two paths write the full text of docs and Wiki pages ([Storage architecture](htt
 **Ingestion with storage on** (`DOC_SPARSE_CONTEXT_ENABLED = "true"`)
 
 - The prefix row and the full-text row are written in one D1 batch, and the version in `IssueStore`'s record advances after it succeeds. Failures are picked up as in the doc and Wiki rows of "How failures are left behind" below.
-- A source over a limit is not a failure. It counts as processed and the record's version advances.
-- Doc cron uses the tree's blob SHA as the version and confirms that the original fetched from the Git Blob API hashes to it. Push computes the blob SHA from the body read through the contents API. Wiki uses the body's SHA-256.
+- A source over a limit, or one whose original is not valid UTF-8, is not a failure. It counts as processed and the record's version advances.
+- Doc cron uses the tree's blob SHA as the version and confirms that the original fetched from the Git Blob API hashes to it. Push computes the blob SHA from the body read through the contents API, or from the original bytes when they are not valid UTF-8. Wiki uses the SHA-256 of the body with invalid bytes replaced.
 - With storage off, neither the full-text row nor `search_docs.source_version` is written. When a prepared source is updated, only the record's version advances and `source_version` keeps the previous one.
 
 **The operator's preparation** (`POST /admin/backfill-doc-sparse`)

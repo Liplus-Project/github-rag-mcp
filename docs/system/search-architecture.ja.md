@@ -106,7 +106,7 @@ relaxed が見えるのは、strict が件数を埋めきれなかった分だ�
 
 | 理由 | 意味 |
 |---|---|
-| `unprepared`、`stale_source`、`out_of_range` | 全文が無い、今の先頭や索引の版と合わない、上限を超えた |
+| `unprepared`、`stale_source`、`out_of_range` | 全文が無い、今の先頭や索引の版と合わない、上限を超えたか UTF-8 として不正 |
 | `no_full_sparse_position`、`code_only_prefix` | 全文はあるが全文の arm に当たっていない（dense だけの候補など）、code の一致だけで位置が無い |
 | `source_budget`、`request_budget`、`candidate_limit` | 1 資料の上限、原文の合計、50 件の枠に入らない |
 | `source_changed_or_missing`、`version_mismatch` | 読む間に更新か削除があった |

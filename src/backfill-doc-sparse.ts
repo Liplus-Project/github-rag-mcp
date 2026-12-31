@@ -5,8 +5,8 @@ import type { Fetcher } from './run-budget.js';
 import { prepareEmbeddingInput, sha256Hex } from './pipeline/hash.js';
 import {
   DOC_SPARSE_INDEX_VERSION, gitBlobSha, prepareSparseSource,
-  sparseSourceStatement, utf8Bytes, type PrefixSnapshot,
-  prefixSnapshotGuard,
+  sparseSourceStatement, type PrefixSnapshot,
+  prefixSnapshotGuard, isValidUtf8, wikiSourceText, type SourceText,
 } from './doc-sparse.js';
 
 export const MAX_BACKFILL_BYTES = 1024 * 1024;
@@ -50,7 +50,7 @@ class MissingSourceError extends Error {}
 class SourceVersionError extends Error {}
 
 /** Bound network acquisition before parsing JSON or decoding the source. */
-async function readBounded(response: Response, limit: number): Promise<string> {
+async function readBounded(response: Response, limit: number): Promise<Uint8Array> {
   if (!response.ok) {
     await response.body?.cancel();
     if (response.status === 404) throw new MissingSourceError('Source missing');
@@ -69,10 +69,11 @@ async function readBounded(response: Response, limit: number): Promise<string> {
   } finally { reader.releaseLock(); }
   const bytes = new Uint8Array(size); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  return bytes;
 }
 
-export async function fetchDocBlob(repo: string, sha: string, token: string, maxBytes?: number, fetcher: Fetcher = fetch): Promise<string> {
+/** Fetch a blob whose bytes hash to `sha`. Bytes that are not UTF-8 are replaced as default ingest does. */
+export async function fetchDocBlob(repo: string, sha: string, token: string, maxBytes?: number, fetcher: Fetcher = fetch): Promise<SourceText> {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new SourceVersionError('Not a Git blob SHA');
   const response = await fetcher(`https://api.github.com/repos/${repo}/git/blobs/${sha}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
@@ -80,17 +81,19 @@ export async function fetchDocBlob(repo: string, sha: string, token: string, max
   });
   // Ordinary ingest retains its existing full source acquisition; only operator runs
   // use the byte cap. The source owner applies its raw/segmented/row budgets after hashing.
-  const data = JSON.parse(await readBounded(response, maxBytes === undefined
-    ? Number.MAX_SAFE_INTEGER : Math.ceil(maxBytes * 1.4) + 4096)) as {
+  const json = await readBounded(response, maxBytes === undefined
+    ? Number.MAX_SAFE_INTEGER : Math.ceil(maxBytes * 1.4) + 4096);
+  const data = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(json)) as {
       sha: string; content: string; encoding: string;
     };
   if (data.sha !== sha) throw new SourceVersionError('Blob response version mismatch');
   if (data.encoding !== 'base64') throw new Error('Blob encoding mismatch');
   const binary = atob(data.content.replace(/\s/g, ''));
   if (maxBytes !== undefined && binary.length > maxBytes) throw new SourceLimitError('Decoded source byte limit');
-  const body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(binary, c => c.charCodeAt(0)));
-  if (await gitBlobSha(body) !== sha) throw new SourceVersionError('Blob body version mismatch');
-  return body;
+  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+  if (await gitBlobSha(bytes) !== sha) throw new SourceVersionError('Blob body version mismatch');
+  const invalidUtf8 = !isValidUtf8(bytes);
+  return { body: new TextDecoder('utf-8', { fatal: false, ignoreBOM: !invalidUtf8 }).decode(bytes), byteLength: bytes.byteLength, invalidUtf8 };
 }
 
 type SnapshotRow = PrefixSnapshot & { rid: number; source_revision: number; prepared_version: string | null; prepared_index: string | null; prepared_at: string | null; prepared_revision: number | null };
@@ -141,12 +144,12 @@ export async function backfillDocSparse(env: Env, opts: SparseBackfillOptions) {
       }
       const remaining = maxBytes - bytes;
       if (remaining < 1) { stopped = true; budgetExhausted = true; break; }
-      let body: string;
+      let text: SourceText;
       try {
-        body = prefix.type === 'doc' ? await fetchDocBlob(opts.repo, version, await githubReadToken(env), remaining)
-          : await readBounded(await fetch(`https://raw.githubusercontent.com/wiki/${opts.repo}/${encodeURIComponent(prefix.doc_path)}.${(record as WikiDocRecord).extension}`, {
+        text = prefix.type === 'doc' ? await fetchDocBlob(opts.repo, version, await githubReadToken(env), remaining)
+          : await wikiSourceText(await readBounded(await fetch(`https://raw.githubusercontent.com/wiki/${opts.repo}/${encodeURIComponent(prefix.doc_path)}.${(record as WikiDocRecord).extension}`, {
             headers: { 'User-Agent': 'github-rag-mcp/0.1.0' },
-          }), remaining);
+          }), remaining));
       } catch (error) {
         if (error instanceof SourceLimitError) {
           // An unfetched body has no verified hash. Do not invent a processed snapshot.
@@ -162,13 +165,15 @@ export async function backfillDocSparse(env: Env, opts: SparseBackfillOptions) {
         }
         throw error;
       }
-      bytes += utf8Bytes(body);
-      const actualVersion = prefix.type === 'doc' ? await gitBlobSha(body) : await sha256Hex(body);
+      const { body } = text;
+      bytes += text.byteLength;
+      // `fetchDocBlob` has already matched the blob bytes with the version.
+      const actualVersion = prefix.type === 'doc' ? version : await sha256Hex(body);
       if (actualVersion !== version || prepareEmbeddingInput(prefix.doc_path, body) !== prefix.content) {
         results.push({ vector_id: prefix.vector_id, source_version: version, status: 'conflict', reason: 'source_prefix_version' });
         nextCursor = prefix.rid; continue;
       }
-      const source = await prepareSparseSource(prefix.vector_id, prefix.type, prefix.doc_path, body, version, prefix.indexed_at);
+      const source = await prepareSparseSource(prefix.vector_id, prefix.type, prefix.doc_path, body, version, prefix.indexed_at, text.invalidUtf8);
       // A DO version read cannot form a cross-database transaction. The D1 CAS below
       // protects against concurrent prefix update/delete; this read rejects store changes too.
       const current = await readStore(store, prefix);

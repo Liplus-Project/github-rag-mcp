@@ -669,7 +669,7 @@ The response carries the target `repo` and `type`, `observed_at`, `source_bytes`
 |---|---|---|
 | `success` | Full text prepared (in a plan: it can be) | Moves on. `prefix_version_repair: true` marks that an old version left on the index row is corrected too |
 | `unchanged` | Already prepared at the same version | Moves on |
-| `out_of_range` | Over a limit; treated as prefix-only | Moves on. Judged again at the next version or with `force=true` |
+| `out_of_range` | Over a limit, or not valid UTF-8 (`invalid_utf8`); treated as prefix-only | Moves on. Judged again at the next version or with `force=true` |
 | `missing` | The record or the GitHub original does not exist | Moves on. After fixing it, call again with an earlier `cursor` |
 | `conflict` | The version or prefix does not match, or cannot be verified | Same. `source_byte_limit_unverified` means the original did not fit even the initial budget and the call stopped fetching |
 | `retryable_error` | Fetching or writing failed. `byte_budget_deferred` only means the remaining budget was too small | Stays before that source. Call again with the same `cursor` |
