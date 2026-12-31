@@ -86,7 +86,7 @@ Migration 0008 added the identities of comments and reviews (`comment_id`, `revi
 | Sizes | `raw_bytes`, `segmented_bytes`, `row_bytes` (UTF-8 bytes of every string in the row + a fixed 256) |
 | State | `coverage` (`full` / `out_of_range`), `reason`, `observed_at` |
 
-- A row over a limit becomes `out_of_range`: the hashes and the reason stay, `raw` and `segmented` are empty. A source whose original could not be fetched gets no row.
+- A row over a limit becomes `out_of_range`: the hashes and the reason stay, `raw` and `segmented` are empty. A source that is not valid UTF-8 also becomes `out_of_range`, with only the version and the reason `invalid_utf8`; the hashes, `raw_bytes` and `segmented_bytes` are empty too. A source whose original could not be fetched gets no row.
 - `doc_sparse_fts_v1` uses a view of only the `coverage = 'full'` rows as its external content, and triggers follow inserts, updates and deletes.
 - The position map behind excerpts is not stored. Each search builds it.
 - The prefix's generation is `source_revision` on `search_docs`. A trigger adds 1 for every `UPDATE` that writes `repo`, `type`, `doc_path`, `content`, `updated_at`, `indexed_at` or `source_version` of a doc or Wiki row. It adds 1 even when the values are the same, and not for an update of `source_revision` itself.

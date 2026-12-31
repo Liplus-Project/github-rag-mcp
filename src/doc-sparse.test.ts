@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { prepareSparseSource, gitBlobSha, MAX_RAW_BYTES, MAX_SEGMENTED_BYTES, MAX_ROW_BYTES, sourceRowBytes, docSparseEnabled } from './doc-sparse.js';
+import { prepareSparseSource, gitBlobSha, MAX_RAW_BYTES, MAX_SEGMENTED_BYTES, MAX_ROW_BYTES, sourceRowBytes, docSparseEnabled, isValidUtf8 } from './doc-sparse.js';
 import { sha256Hex } from './pipeline/hash.js';
 import { segmentForFts } from './segment.js';
 import * as segment from './segment.js';
@@ -61,5 +61,17 @@ describe('full sparse ownership byte/version contract', () => {
     const over = await prepareSparseSource(id + 'x', 'wiki_doc', 'p', body, hash);
     expect(over.coverage).toBe('out_of_range'); expect(over.reason).toBe('row_bytes');
     expect(over.rowBytes).toBeLessThan(MAX_ROW_BYTES); expect(over.raw).toBeNull();
+  });
+
+  it('keeps only the version and the reason of a source that is not UTF-8', async () => {
+    const source = await prepareSparseSource('x', 'doc', 'a.md', 'a\ufffd', 'b'.repeat(40), '2026-10-13T00:00:00Z', true);
+    expect(source).toMatchObject({ coverage: 'out_of_range', reason: 'invalid_utf8', sourceVersion: 'b'.repeat(40), raw: null, segmented: null,
+      sourceHash: null, bodyHash: null, rawHash: null, rawBytes: null, segmentedBytes: null });
+    expect(source.rowBytes).toBe(sourceRowBytes(source));
+  });
+
+  it('tells bytes that are not UTF-8 from a source that holds U+FFFD itself', () => {
+    expect(isValidUtf8(new TextEncoder().encode('\ufeff\ufffd界'))).toBe(true);
+    for (const bytes of [[0xff], [0xc3, 0x28], [0xe7, 0x95], [0xed, 0xa0, 0x80]]) expect(isValidUtf8(new Uint8Array(bytes))).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { docSparseEnabled } from "./doc-sparse.js";
+import { docSparseEnabled, wikiSourceText } from "./doc-sparse.js";
 import { fetchDocBlob } from "./backfill-doc-sparse.js";
 import { githubReadToken, hasGitHubReadCredential } from "./github-app-auth.js";
 /**
@@ -1170,7 +1170,7 @@ export async function pollDocs(
     try {
       // Fetch file content
       fetchesIssued++;
-      const content = docSparseEnabled(env)
+      const { body: content, invalidUtf8 } = docSparseEnabled(env)
         ? await fetchDocBlob(
             repo,
             entry.sha,
@@ -1178,14 +1178,17 @@ export async function pollDocs(
             undefined,
             budget.fetch,
           )
-        : await fetchFileContent(
-            repo,
-            entry.path,
-            await githubReadToken(env, budget.fetch),
-            budget,
-          );
+        : {
+            body: await fetchFileContent(
+              repo,
+              entry.path,
+              await githubReadToken(env, budget.fetch),
+              budget,
+            ),
+            invalidUtf8: false,
+          };
 
-      const result = await processAndUpsertDoc(env, storeStub, repo, entry.path, content, entry.sha);
+      const result = await processAndUpsertDoc(env, storeStub, repo, entry.path, content, entry.sha, invalidUtf8);
 
       if (result.embedded) {
         embedded++;
@@ -1727,8 +1730,10 @@ async function fetchWikiContent(
   preferredExtension: string | undefined,
   maxAttempts: number,
   budget: RunBudget,
+  fullText: boolean,
 ): Promise<{
-  result: { content: string; extension: string } | null;
+  /** `invalidUtf8` is judged only with `fullText`; the content is the same either way. */
+  result: { content: string; extension: string; invalidUtf8: boolean } | null;
   attempts: number;
   /** True when at least one candidate threw instead of answering. */
   errored: boolean;
@@ -1766,8 +1771,11 @@ async function fetchWikiContent(
           headers: { "User-Agent": "github-rag-mcp/0.1.0" },
         });
         if (resp.ok) {
+          const { body: content, invalidUtf8 } = fullText
+            ? await wikiSourceText(new Uint8Array(await resp.arrayBuffer()))
+            : { body: await resp.text(), invalidUtf8: false };
           return {
-            result: { content: await resp.text(), extension: ext },
+            result: { content, extension: ext, invalidUtf8 },
             attempts,
             errored,
             exhausted,
@@ -2138,6 +2146,7 @@ export async function pollWiki(
       prior?.extension,
       attemptCap,
       budget,
+      docSparseEnabled(env),
     );
     fetches += attempts;
 
@@ -2213,6 +2222,7 @@ export async function pollWiki(
       fetched.extension,
       fetched.content,
       Array.from(currentSlugs),
+      fetched.invalidUtf8,
     );
 
     if (result.embedded) {

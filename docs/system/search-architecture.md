@@ -106,7 +106,7 @@ A candidate without an excerpt stays in the results, with its usual body and `ma
 
 | Reason | Meaning |
 |---|---|
-| `unprepared`, `stale_source`, `out_of_range` | No full text; it does not match the current prefix or index version; it is over a limit |
+| `unprepared`, `stale_source`, `out_of_range` | No full text; it does not match the current prefix or index version; it is over a limit or not valid UTF-8 |
 | `no_full_sparse_position`, `code_only_prefix` | Full text exists but no full-text arm matched (a dense-only candidate, for example); only code matched, so there is no position |
 | `source_budget`, `request_budget`, `candidate_limit` | Over the per-source limits, the total of original text, or the 50 candidates |
 | `source_changed_or_missing`, `version_mismatch` | Updated or deleted while being read |

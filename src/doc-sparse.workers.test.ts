@@ -464,3 +464,204 @@ ${btoa(String.fromCharCode(...pkcs8.slice(26)))}
     expect((await docSparseStats(env.DB_FTS, { repo: 'sparse/wiki-conflict', type: 'wiki_doc' })).rows[0]).toMatchObject({ coverage: 'unprepared' });
   });
 });
+
+describe('sources that are not valid UTF-8', () => {
+  // Each character is one source byte. The tail lies beyond the prefix ceiling.
+  const INVALID = '\xef\xbb\xbfhead\xff\xc3(\r\n' + 'prefix '.repeat(1400) + 'tailneedle\xfe';
+  const bytesOf = (binary: string) => Uint8Array.from(binary, c => c.charCodeAt(0));
+  // Prefix text as ingest decodes it: docs drop a BOM, wiki pages go through the runtime's own `text()`.
+  const replaced = async (binary: string, wiki = false) => wiki ? await new Response(bytesOf(binary)).text() : new TextDecoder().decode(bytesOf(binary));
+  const blobShaOf = async (binary: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-1',
+    bytesOf(`blob ${binary.length}\0${binary}`))), v => v.toString(16).padStart(2, '0')).join('');
+  const calls = (part: string) => vi.mocked(fetch).mock.calls.map(c => String(c[0])).filter(url => url.includes(part));
+  const row = (id: string) => env.DB_FTS.prepare('SELECT * FROM doc_sparse_sources WHERE vector_id=?').bind(id).first<Record<string, unknown>>();
+
+  /** GitHub holding one repository's docs and wiki pages, given as source bytes. */
+  function mockGitHub(repo: string, docs: Record<string, string>, pages: Record<string, string> = {}) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const blob = async (binary: string) => Response.json({ sha: await blobShaOf(binary), encoding: 'base64', content: btoa(binary) });
+      if (url.includes('/git/trees/')) return Response.json({ sha: 'tree', truncated: false,
+        tree: await Promise.all(Object.entries(docs).map(async ([path, b]) => ({ path, type: 'blob', sha: await blobShaOf(b) }))) });
+      for (const [path, binary] of Object.entries(docs)) {
+        if (url.endsWith(`/contents/${path}`) || url.endsWith(`/git/blobs/${await blobShaOf(binary)}`)) return blob(binary);
+      }
+      if (url.includes('.wiki.git/info/refs')) return new Response('refs');
+      if (url.endsWith('/wiki/_pages')) return new Response(Object.keys(pages).map(p => `<a href="/${repo}/wiki/${p}">${p}</a>`).join(''));
+      for (const [page, binary] of Object.entries(pages)) if (url.endsWith(`/${page}.md`)) return new Response(bytesOf(binary));
+      return new Response('missing', { status: 404 });
+    }));
+  }
+  const push = (repo: string, live: Env) => handlePushEvent({ repository: { full_name: repo, default_branch: 'main' },
+    ref: 'refs/heads/main', commits: [{ added: ['bad.md'], modified: [], removed: [] }] }, live, store());
+  async function expectPrefixOnly(id: string, path: string, body: string, version: string) {
+    expect(await prefix(id)).toMatchObject({ content: prepareEmbeddingInput(path, body), source_version: version });
+    expect(await row(id)).toMatchObject({ coverage: 'out_of_range', reason: 'invalid_utf8', source_version: version,
+      raw: null, segmented: null, raw_bytes: null, segmented_bytes: null, source_hash: null, body_hash: null, raw_hash: null });
+  }
+
+  for (const first of ['cron', 'push']) it(`indexes the prefix of a doc through ${first} and does not fetch it again on the next cron`, async () => {
+    const repo = `invalid/doc-${first}`; const live = runtime();
+    const id = await docVectorId(repo, 'bad.md');
+    mockGitHub(repo, { 'bad.md': INVALID });
+    if (first === 'push') expect((await (await push(repo, live)).json() as { docs: object }).docs).toMatchObject({ embedded: 1, failed: 0 });
+    else await pollDocs(repo, live, store());
+    await expectPrefixOnly(id, 'bad.md', await replaced(INVALID), await blobShaOf(INVALID));
+    vi.mocked(fetch).mockClear();
+    await pollDocs(repo, live, store());
+    expect(calls('/git/trees/')).toHaveLength(1);
+    expect(calls('/git/blobs/')).toEqual([]);
+    expect(live.AI.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('indexes the prefix of a wiki page through cron, with the version the next cron and preparation compare', async () => {
+    const repo = 'invalid/wiki-cron'; const live = runtime();
+    const id = await wikiDocVectorId(repo, 'Home');
+    mockGitHub(repo, {}, { Home: INVALID });
+    expect(await pollWiki(repo, live, store())).toMatchObject({ embedded: 1, failed: 0 });
+    const body = await replaced(INVALID, true);
+    await expectPrefixOnly(id, 'Home', body, await sha256Hex(body));
+    expect(await pollWiki(repo, live, store())).toMatchObject({ embedded: 0, failed: 0 });
+    const opts = { repo, type: 'wiki_doc' as const, apply: true };
+    expect((await backfillDocSparse(live, opts)).results[0].status).toBe('unchanged');
+    expect((await backfillDocSparse(live, { ...opts, force: true })).results[0]).toMatchObject({ status: 'out_of_range', reason: 'invalid_utf8' });
+  });
+
+  for (const type of ['doc', 'wiki_doc'] as const) it(`prepares the sources after an invalid ${type} and skips it on a rerun`, async () => {
+    const repo = `invalid/prepare-${type}`; const off = runtime(false);
+    const wiki = type === 'wiki_doc';
+    const [bad, good] = wiki ? ['Bad', 'Good'] : ['bad.md', 'good.md'];
+    const sources = { [bad]: INVALID, [good]: 'good' };
+    mockGitHub(repo, wiki ? {} : sources, wiki ? sources : {});
+    const ids: string[] = [];
+    for (const [path, binary] of Object.entries(sources)) {
+      ids.push(wiki ? await wikiDocVectorId(repo, path) : await docVectorId(repo, path));
+      const body = await replaced(binary, wiki);
+      if (wiki) await processAndUpsertWikiDoc(off, store(), repo, path, 'md', body);
+      else await processAndUpsertDoc(off, store(), repo, path, body, await blobShaOf(binary));
+    }
+    const badBody = await replaced(INVALID, wiki);
+    const version = wiki ? await sha256Hex(badBody) : await blobShaOf(INVALID);
+    const opts = { repo, type };
+    const plan = await backfillDocSparse(off, opts);
+    expect(plan.results.map(r => r.status)).toEqual(['out_of_range', 'success']);
+    expect(await row(ids[0])).toBeNull();
+    const applied = await backfillDocSparse(off, { ...opts, apply: true });
+    expect(applied.results).toMatchObject([
+      { status: 'out_of_range', reason: 'invalid_utf8', source_version: version, raw_bytes: null }, { status: 'success' }]);
+    expect(applied.source_bytes).toBe(INVALID.length + 4);
+    expect(applied.next_cursor).toBeNull();
+    await expectPrefixOnly(ids[0], bad, badBody, version);
+    expect((await owner(ids[1]))?.coverage).toBe('full');
+    const rerun = await backfillDocSparse(off, { ...opts, apply: true });
+    expect(rerun.results.map(r => r.status)).toEqual(['unchanged', 'unchanged']);
+  });
+
+  it('keeps a wrong blob version a conflict and broken base64 a retryable error', async () => {
+    const { record } = await seed('invalid/errors', 'invalid-errors', 'expected');
+    const opts = { repo: record.repo, type: 'doc' as const, apply: true };
+    mockBlob('other\xff', record.blobSha);
+    expect((await backfillDocSparse(runtime(false), opts)).results[0]).toMatchObject({ status: 'conflict', reason: 'source_version_unverified' });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ sha: record.blobSha, encoding: 'base64', content: '*' })));
+    expect(await backfillDocSparse(runtime(false), opts)).toMatchObject({ next_cursor: 0,
+      results: [{ status: 'retryable_error', reason: 'source_or_write_failed' }] });
+  });
+
+  for (const [route, expected] of Object.entries({
+    cron: { requests: ['/repos/invalid/off-cron/git/trees/HEAD?recursive=1', '/repos/invalid/off-cron/contents/bad.md'], prepared: 1, batches: 0 },
+    push: { requests: ['/repos/invalid/off-push/contents/bad.md'], prepared: 1, batches: 0 },
+    wiki: { requests: ['/invalid/off-wiki.wiki.git/info/refs?service=git-upload-pack', '/invalid/off-wiki/wiki/_pages', '/wiki/invalid/off-wiki/Home.md'], prepared: 5, batches: 1 },
+  })) it(`leaves ${route} ingest as it was while full text is off`, async () => {
+    const repo = `invalid/off-${route}`; const wiki = route === 'wiki';
+    const batch = vi.fn((statements: D1PreparedStatement[]) => env.DB_FTS.batch(statements)); const prepared: string[] = [];
+    const live = { ...runtime(false), DB_FTS: { batch, prepare: (sql: string) => { prepared.push(sql); return env.DB_FTS.prepare(sql); } } } as unknown as Env;
+    mockGitHub(repo, wiki ? {} : { 'bad.md': INVALID }, wiki ? { Home: INVALID } : {});
+    if (route === 'push') await push(repo, live);
+    else if (wiki) await pollWiki(repo, live, store());
+    else await pollDocs(repo, live, store());
+    const id = wiki ? await wikiDocVectorId(repo, 'Home') : await docVectorId(repo, 'bad.md');
+    expect(await prefix(id)).toMatchObject({ content: prepareEmbeddingInput(wiki ? 'Home' : 'bad.md', await replaced(INVALID, wiki)), source_version: '' });
+    expect(await row(id)).toBeNull();
+    expect(prepared.filter(sql => sql.includes('doc_sparse'))).toEqual([]);
+    const requests = vi.mocked(fetch).mock.calls.map(c => String(c[0]).replace(/^https:\/\/[^/]+/, ''));
+    expect({ requests, prepared: prepared.length, batches: batch.mock.calls.length }).toEqual(expected);
+    if (route === 'push') { await pollDocs(repo, live, store()); expect(calls('/contents/')).toHaveLength(1); }
+  });
+
+  it('keeps the exact original of a valid doc with a BOM and CRLF', async () => {
+    const repo = 'invalid/valid-bom'; const binary = '\xef\xbb\xbfa\r\n\xe7\x95\x8c';
+    mockGitHub(repo, { 'bad.md': binary });
+    await pollDocs(repo, runtime(), store());
+    const body = '\ufeffa\r\n界';
+    expect(await row(await docVectorId(repo, 'bad.md'))).toMatchObject({ coverage: 'full', reason: '', raw: `bad.md\n\n${body}`,
+      source_version: await blobShaOf(binary), source_hash: await blobShaOf(binary), body_hash: await sha256Hex(body) });
+  });
+});
+
+describe('a valid wiki page with a BOM', () => {
+  it('is prepared under the version cron recorded', async () => {
+    const repo = 'invalid/wiki-bom'; const text = '\ufeffa\r\n界';
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.includes('.wiki.git/info/refs') ? new Response('refs')
+      : url.endsWith('/wiki/_pages') ? new Response(`<a href="/${repo}/wiki/Home">Home</a>`) : new Response(new TextEncoder().encode(text))));
+    await pollWiki(repo, runtime(false), store());
+    const result = await backfillDocSparse(runtime(false), { repo, type: 'wiki_doc', apply: true });
+    expect(result.results[0].status).toBe('success');
+    expect((await owner(await wikiDocVectorId(repo, 'Home')))?.raw).toBe(`Home\n\n${await new Response(new TextEncoder().encode(text)).text()}`);
+  });
+});
+
+describe('cursor of the operator backfill', () => {
+  const repoRows = async (repo: string) => (await env.DB_FTS.prepare('SELECT rowid AS rid, vector_id FROM search_docs WHERE repo=? ORDER BY rowid')
+    .bind(repo).all<{ rid: number; vector_id: string }>()).results;
+  const blobs = (bodies: Record<string, string>) => vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const sha = url.split('/').pop()!;
+    return sha in bodies ? Response.json({ sha, encoding: 'base64', content: btoa(bodies[sha]) }) : new Response('missing', { status: 404 });
+  }));
+
+  it('judges a prepared source again with force=true', async () => {
+    const { record } = await seed('cursor/force', 'cursor-force', 'forced');
+    blobs({ [record.blobSha]: 'forced' });
+    const opts = { repo: record.repo, type: 'doc' as const, apply: true };
+    await backfillDocSparse(runtime(false), opts);
+    // Stand in for a judgment made under older limits.
+    await env.DB_FTS.prepare("UPDATE doc_sparse_sources SET coverage='out_of_range', reason='raw_bytes', raw=NULL, segmented=NULL WHERE vector_id='cursor-force'").run();
+    vi.mocked(fetch).mockClear();
+    expect((await backfillDocSparse(runtime(false), opts)).results[0].status).toBe('unchanged');
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await backfillDocSparse(runtime(false), { ...opts, force: true })).results[0].status).toBe('success');
+    expect(await owner('cursor-force')).toMatchObject({ coverage: 'full', raw: 'a.md\n\nforced' });
+  });
+
+  for (const [kind, status, reason] of [['store-missing', 'missing', 'store_missing'], ['source-missing', 'missing', 'source_missing'],
+    ['conflict', 'conflict', 'store_prefix_version']]) it(`moves past a ${kind} source to the next one`, async () => {
+    const repo = `cursor/${kind}`;
+    const first = await seed(repo, `cursor-${kind}-1`, 'first', false, 'first.md');
+    const second = await seed(repo, `cursor-${kind}-2`, 'second', false, 'second.md');
+    blobs({ [second.record.blobSha]: 'second', ...(kind === 'source-missing' ? {} : { [first.record.blobSha]: 'first' }) });
+    if (kind === 'store-missing') await store().fetch(new Request(`http://store/doc?repo=${encodeURIComponent(repo)}&path=first.md`, { method: 'DELETE' }));
+    if (kind === 'conflict') await store().fetch(new Request('http://store/upsert-doc', { method: 'POST',
+      body: JSON.stringify({ ...first.record, updatedAt: '2026-10-14T00:00:00Z' }) }));
+    const [{ rid }] = await repoRows(repo);
+    const opts = { repo, type: 'doc' as const, apply: true };
+    // Alone in its call, the source still hands over a cursor that lies behind it.
+    const alone = await backfillDocSparse(runtime(false), { ...opts, limit: 1 });
+    expect(alone.results).toMatchObject([{ status, reason }]);
+    expect(alone.next_cursor).toBe(rid);
+    expect((await backfillDocSparse(runtime(false), opts)).results.map(r => r.status)).toEqual([status, 'success']);
+    expect((await owner(second.row.vectorId))?.coverage).toBe('full');
+  });
+
+  it('moves past a source that does not fit the initial budget and stops fetching', async () => {
+    const repo = 'cursor/oversize';
+    const first = await seed(repo, 'cursor-oversize-1', 'x'.repeat(50), false, 'first.md');
+    const second = await seed(repo, 'cursor-oversize-2', 'second', false, 'second.md');
+    blobs({ [first.record.blobSha]: 'x'.repeat(50), [second.record.blobSha]: 'second' });
+    const [{ rid }] = await repoRows(repo);
+    const opts = { repo, type: 'doc' as const, apply: true, maxBytes: 10 };
+    const stopped = await backfillDocSparse(runtime(false), opts);
+    expect(stopped).toMatchObject({ next_cursor: rid, budget_exhausted: true, source_bytes: 0,
+      results: [{ status: 'conflict', reason: 'source_byte_limit_unverified' }] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const resumed = await backfillDocSparse(runtime(false), { ...opts, cursor: stopped.next_cursor! });
+    expect(resumed.results).toMatchObject([{ vector_id: second.row.vectorId, status: 'success' }]);
+  });
+});

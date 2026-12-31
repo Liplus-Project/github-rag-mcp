@@ -86,7 +86,7 @@
 | 大きさ | `raw_bytes`、`segmented_bytes`、`row_bytes`（行の文字列すべての UTF-8 バイト数 + 固定の 256） |
 | 状態 | `coverage`（`full` / `out_of_range`）、`reason`、`observed_at` |
 
-- 上限を超えた行は `out_of_range` になり、hash と理由を残して `raw`・`segmented` を空にする。原文を取得できなかった資料には行を作らない。
+- 上限を超えた行は `out_of_range` になり、hash と理由を残して `raw`・`segmented` を空にする。UTF-8 として不正な資料も `out_of_range` になり、版と理由 `invalid_utf8` だけを残して、hash・`raw_bytes`・`segmented_bytes` も空にする。原文を取得できなかった資料には行を作らない。
 - `doc_sparse_fts_v1` は `coverage = 'full'` の行だけの view を external content とし、行の追加・更新・削除に trigger で追従する。
 - 抜粋の位置の対応表は保存しない。検索のたびに作る。
 - 先頭の世代は `search_docs` の `source_revision` が表す。文書・Wiki の行の `repo`・`type`・`doc_path`・`content`・`updated_at`・`indexed_at`・`source_version` を書く `UPDATE` ごとに、trigger が 1 増やす。値が同じ更新でも増え、`source_revision` 自体の更新では増えない。

@@ -18,13 +18,32 @@ export interface SparseSource {
   coverage: 'full' | 'out_of_range'; reason: string; observedAt: string;
 }
 
+/** A fetched original as text. `body` has U+FFFD in place of bytes that are not UTF-8. */
+export interface SourceText { body: string; byteLength: number; invalidUtf8: boolean }
+
+export function isValidUtf8(bytes: Uint8Array): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+    return true;
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
+/** Wiki text as `Response.text()` gives it, BOM handling included: the page version is the
+ *  hash of that text, so cron and the operator path have to decode alike. */
+export async function wikiSourceText(bytes: Uint8Array): Promise<SourceText> {
+  return { body: await new Response(bytes).text(), byteLength: bytes.byteLength, invalidUtf8: !isValidUtf8(bytes) };
+}
+
 /** Conservative owner budget: all TEXT bytes plus 256 bytes of scalar/header allowance. */
 export function sourceRowBytes(source: SparseSource): number {
   return 256 + Object.values(source).reduce<number>((n, v) => n + (typeof v === 'string' ? utf8Bytes(v) : 0), 0);
 }
 
-export async function gitBlobSha(body: string): Promise<string> {
-  const bytes = new TextEncoder().encode(body);
+export async function gitBlobSha(body: string | Uint8Array): Promise<string> {
+  const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
   const header = new TextEncoder().encode(`blob ${bytes.length}\0`);
   const all = new Uint8Array(header.length + bytes.length);
   all.set(header); all.set(bytes, header.length);
@@ -32,10 +51,24 @@ export async function gitBlobSha(body: string): Promise<string> {
     .map(v => v.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * With `invalidUtf8`, `body` is not the original: the version was checked against the source
+ * bytes by the caller, and no hash or size of the replaced text is recorded.
+ */
 export async function prepareSparseSource(
   vectorId: string, type: SparseSource['type'], path: string, body: string,
-  sourceVersion: string, prefixIndexedAt = '',
+  sourceVersion: string, prefixIndexedAt = '', invalidUtf8 = false,
 ): Promise<SparseSource> {
+  if (invalidUtf8) {
+    const source: SparseSource = {
+      vectorId, type, sourceVersion, prefixIndexedAt, indexVersion: DOC_SPARSE_INDEX_VERSION,
+      sourceHash: null, bodyHash: null, rawHash: null, raw: null, segmented: null,
+      rawBytes: null, segmentedBytes: null, rowBytes: 0,
+      coverage: 'out_of_range', reason: 'invalid_utf8', observedAt: new Date().toISOString(),
+    };
+    source.rowBytes = sourceRowBytes(source);
+    return source;
+  }
   const bodyHash = await sha256Hex(body);
   const sourceHash = type === 'doc' ? await gitBlobSha(body) : bodyHash;
   if (sourceHash !== sourceVersion) throw new Error('Source version mismatch');
