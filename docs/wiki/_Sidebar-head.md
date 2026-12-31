@@ -9,8 +9,8 @@
 - Unresolved Source Investigation (moved): [[JA|3-unresolved-source-investigation.ja]]
 - Offline Abstention Replay (moved): [[JA|4-abstention-replay.ja]]
 - Offline Document Tail Replay (moved): [[JA|5-document-tail-replay.ja]]
-- Full Sparse Sources: [[JA|6-full-sparse-sources.ja]]
-- Matched Document Context: [[JA|7-matched-context.ja]]
+- Full Sparse Sources (moved): [[JA|6-full-sparse-sources.ja]]
+- Matched Document Context (moved): [[JA|7-matched-context.ja]]
 - Abstention Evaluation Freeze (moved): [[JA|8-abstention-evaluation-freeze.ja]]
 - Abstention Reader Results (moved): [[JA|9-abstention-reader-results.ja]]
 

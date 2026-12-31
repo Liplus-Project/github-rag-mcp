@@ -107,6 +107,28 @@ ETag の据え置きは、release と文書では前に保存した ETag を残�
 
 `/admin/backfill-wiki` の各呼び出しは独立した呼び出しなので、それぞれ自分の run 予算を持つ。1 周には `ceil(ページ数 / limit)` 回ほどの呼び出しが要る。
 
+## 文書の全文
+
+文書と Wiki の全文（[保存の構成](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/storage-architecture.ja.md)「文書の全文」）を書く経路は 2 つある。何を満たすかは [文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md) にある。
+
+**有効にした取り込み**（`DOC_SPARSE_CONTEXT_ENABLED = "true"`）
+
+- 先頭の行と全文の行を 1 つの D1 batch で書き、成功した後で `IssueStore` の記録の版を進める。失敗の拾い方は下の「失敗の残り方」の、文書と Wiki の行のとおり。
+- 上限を超えた資料は失敗ではなく、処理済みとして記録の版が進む。
+- 版は、文書の cron では tree の blob SHA で、Git Blob API から取った原文の hash がそれと一致することを確かめる。push では contents API から取った本文から blob SHA を計算する。Wiki は本文の SHA-256 を使う。
+- 無効のときは全文の行も `search_docs.source_version` も書かない。準備済みの資料が更新されると、記録の版だけが進み、`source_version` は前の版のまま残る。
+
+**運用者の準備**（`POST /admin/backfill-doc-sparse`）
+
+1. `search_docs` の行を rowid の順に読み、`IssueStore` の記録と更新時刻が一致することを確かめる。
+2. 記録の版が指す原文を取る。文書は Git Blob API、Wiki は記録の拡張子の raw から取る。cron の ETag や「変更なし」の判定は通らない。Wiki は今の本文しか取れないので、過去の版は取り戻せない。
+3. 原文の hash が記録の版と一致し、原文から作った先頭が保存済みの先頭と一致することを確かめ、記録をもう一度読む。
+4. 計画なら、先頭が読んだときのままかを見るだけで書かない。適用なら、版・本文・種類・repository・path・更新時刻・索引した時刻・`source_revision` がすべて読んだときのままであることを条件に書く（compare-and-swap）。
+
+どれかが一致しない資料は競合として報告する。`search_docs.source_version` が記録の版より古い（空の旧い行を含む）だけなら競合にせず、適用で版を直し、その `UPDATE` が 1 行に効いたときだけ同じ batch で全文を書く。版を直すと `source_revision` が 1 増えて前の全文が消え、新しい全文は増えた後の世代に結ばれる。負ければどちらも 0 行、batch が失敗すればどちらも戻る。
+
+原文は上限付きで読む。Wiki は残りの byte 予算まで、文書は JSON の応答を残り予算 × 1.4 + 4096 バイト（base64 と外側の分）まで読み、decode した後に残り予算と比べる。有効にした取り込みの側には取得の上限が無く、保存の上限だけが効く。
+
 ## 埋め込みの batch
 
 `src/pipeline/embedding.ts` が commit の file を batch に分ける。

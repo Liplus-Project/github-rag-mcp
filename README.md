@@ -295,7 +295,7 @@ Search past PR review judgments about a specific topic:
 - [Liplus-Project/liplus-language](https://github.com/Liplus-Project/liplus-language)
 
 
-Doc/wiki full sparse source preparation is a default-off operator foundation, independent of normal search. See the [storage contract and bounded plan/apply procedure](docs/6-full-sparse-sources.ja.md). Migration 0009 precedes operator preparation and enable; default-off ingest/search remains usable without it.
+Doc/wiki full sparse source preparation is a default-off operator foundation, independent of normal search. See the [requirements](docs/requirements/document-full-text.md) and the [bounded plan/apply procedure](docs/guides/installation.md#full-sparse-docwiki-preparation). Migration 0009 precedes operator preparation and enable; default-off ingest/search remains usable without it.
 
 The two sparse operator endpoints require the existing Worker `GITHUB_TOKEN` secret in the `GITHUB_TOKEN` header (exact match). Unset or empty secrets return 401; dedicated tokens and Authorization bearer credentials are rejected. No additional secret provisioning is required.
 

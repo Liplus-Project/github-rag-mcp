@@ -87,6 +87,15 @@ Requirements: [Wiki ingestion](https://github.com/Liplus-Project/github-rag-mcp/
 - **Withholding uses only the check budget.** Charged to deletions, the same withheld pages would fill the slots every run, since the candidate order is fixed, and a really deleted page behind them would never be reached.
 - **The ratio warning decides nothing.** A ratio cannot tell a large cleanup from a short listing.
 
+## Document full text
+
+Requirements: [Document full text and matched context](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.md) R-1 to R-4
+
+- **A table and FTS separate from the prefix index.** Putting full text into the prefix FTS would change the terms and the IDF behind default search.
+- **The prefix's generation is counted by a trigger, not by the application.** Default ingestion keeps the same SQL as before 0009. When only the later part of a body changes, an update can leave the prefix body, times and version all the same, and comparing values alone cannot see it.
+- **A source whose version alone is old is not left as a conflict.** A source updated while storage was off keeps the previous version on its index row. Treating that as a conflict would mean it could never be prepared. If the original, its hash and the prefix can be confirmed again, the version is corrected and the full text attached.
+- **The way back is D1 Time Travel.** In the production check of 2026-10-13, exporting the whole D1 database failed because FTS5 virtual tables are not supported, so no backup file could be made. Time Travel info succeeded and a bookmark was noted. No restore was run, and the recovery procedure is unverified ([the record at the time](https://github.com/Liplus-Project/github-rag-mcp/issues/284#issuecomment-6148402173)). That a database with virtual tables cannot be exported was rechecked in [the D1 docs](https://developers.cloudflare.com/d1/best-practices/import-export-data/) on 2026-12-31.
+
 ## Embedding batches
 
 Requirements: [Embedding and indexing](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/embedding-and-indexing.md) R-5

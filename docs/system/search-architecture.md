@@ -76,11 +76,44 @@ It reads up to `min(top_k × 5, 100)` rows per surface from `IssueStore`'s `/rec
 
 ## Matched excerpts
 
-`src/matched-context.ts` builds excerpts for the candidates left after filtering and body backfill (at most 50).
+Only with `doc_context: matched`, `src/matched-context.ts` takes over the sparse query and the excerpts. `graph_results` does not change.
+
+### Finding candidates
+
+One D1 batch runs these arms.
+
+| Arm | Table | Sources covered |
+|---|---|---|
+| Full text strict / relaxed | `doc_sparse_fts_v1` | Sources whose full text matches the current prefix and `index_version` |
+| Prefix strict / relaxed | `search_docs_nat_fts_v3` | All others (unprepared, out of range, old version) |
+| Code strict | `search_docs_code_fts_v2` | Both. Auxiliary evidence, placed in the same tier as strict |
+
+- Every arm filters by `repo`, `type`, `state`, `milestone`, `path_prefix`, `labels`, `assignee`, `since` and `until` on `search_docs` before its count cut. Default search applies labels, assignee and time after fusion.
+- The arms cover different corpora, so BM25 scores are not compared. Strict comes first; inside a tier, rows are ordered by `1 / (60 + rank)` of their rank in the arm, ties by `vector_id`. The better vote of a duplicate vector is kept, and the list is cut at the internal fetch size (at most 50) before fusion with dense.
+- The code arm matches only rows whose `tokenizer_kind` is `code`. Ingestion today writes docs and Wiki pages as `nat`, so only old rows still stored as `code` can match. There is no trigram index over the full text.
+- With `fusion: dense_only` no arm runs; only coverage is counted.
+
+### Building the excerpt
+
+Excerpts are built for candidates left after filtering and body backfill whose body is not empty (at most 50).
 
 1. Read only versions, byte counts and fragment candidates first.
 2. Allot the 1 MiB of original text in keyword-rank order, then `vector_id` order. A candidate that does not fit is skipped and later ones are still considered.
 3. Read original text at most 5 at a time, and build position maps one at a time. The maps are not stored.
-4. Cut the excerpt after confirming the version, hashes (body, source, raw), path, byte counts, that re-segmentation matches, that the fragment is unique, and surrogate boundaries. The excerpt carries its source version and the body, source, raw and excerpt hashes.
+4. Cut the excerpt after confirming the version, hashes (body, source, raw), path, byte counts, that re-segmentation matches, that the fragment is unique, and surrogate boundaries. The excerpt carries its source version and the body, source, raw and excerpt hashes. `start` and `end` are UTF-16 positions in the single string path + two newlines + body.
 
-Coverage (`doc_context_coverage`) is counted by a separate `SELECT` before the candidates, so it can differ slightly under concurrent updates. A `total` of 0 means no source is in scope; `status` is then `complete`, which does not mean the whole repository is prepared. A nonzero `total` with no candidates means sources exist but no term matched. Even for prepared sources, trigram evidence from the prefix is queried as an auxiliary vote. There is no trigram index over the full text. A candidate matched only by prefix code with no position returns its usual body with the reason `code_only_prefix`. Details are in [Matched document context (Japanese)](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md).
+A candidate without an excerpt stays in the results, with its usual body and `matched_context_fallback`.
+
+| Reason | Meaning |
+|---|---|
+| `unprepared`, `stale_source`, `out_of_range` | No full text; it does not match the current prefix or index version; it is over a limit |
+| `no_full_sparse_position`, `code_only_prefix` | Full text exists but no full-text arm matched (a dense-only candidate, for example); only code matched, so there is no position |
+| `source_budget`, `request_budget`, `candidate_limit` | Over the per-source limits, the total of original text, or the 50 candidates |
+| `source_changed_or_missing`, `version_mismatch` | Updated or deleted while being read |
+| `missing_source`, `byte_mismatch`, `path_mismatch`, `hash_mismatch`, `segmentation_mismatch` | The stored full text failed a check |
+| `ambiguous_fragment`, `invalid_span` | The fragment is not unique, or cannot be mapped safely onto the original |
+| `full_index_unavailable`, `source_read_failed`, `validation_failed`, `missing_base_content` | The index or the original could not be read, a check threw, or the usual body is empty too |
+
+### Counting coverage
+
+Coverage (`doc_context_coverage`) is counted by a separate `SELECT` before the candidates, so it can differ slightly under concurrent updates. `status` is `complete` when `full` equals `total`, `partial` when it is 1 or more, `unprepared` when it is 0, and `unavailable` (counts are `null`) when the full-text index cannot be read. A `total` of 0 means no source is in scope; `status` is then `complete`, which does not mean the whole repository is prepared. A nonzero `total` with no candidates means sources exist but no term matched.

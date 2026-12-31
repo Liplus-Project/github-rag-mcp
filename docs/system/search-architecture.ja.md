@@ -76,11 +76,44 @@ relaxed が見えるのは、strict が件数を埋めきれなかった分だ�
 
 ## 一致箇所の抜粋
 
-`src/matched-context.ts` が、絞り込みと本文の補完の後の候補（最大 50 件）について抜粋を作る。
+`doc_context: matched` のときだけ、`src/matched-context.ts` が sparse の問い合わせと抜粋を受け持つ。`graph_results` は変わらない。
+
+### 候補の探し方
+
+1 つの D1 batch で次の arm を引く。
+
+| arm | 表 | 対象の資料 |
+|---|---|---|
+| 全文 strict / relaxed | `doc_sparse_fts_v1` | 全文が今の先頭と `index_version` に一致する資料 |
+| 先頭 strict / relaxed | `search_docs_nat_fts_v3` | それ以外（未準備・範囲外・古い版） |
+| code strict | `search_docs_code_fts_v2` | 両方。補助の証拠で、strict と同じ tier に入る |
+
+- どの arm も、件数で切る前に `search_docs` の `repo`・`type`・`state`・`milestone`・`path_prefix`・`labels`・`assignee`・`since`・`until` で絞る。既定の検索では label・assignee・時刻は融合の後に絞る。
+- arm ごとに中身の集合が違うので、BM25 の点は比べない。strict を先にし、tier の中は arm の中の順位の `1 / (60 + rank)`、同点は `vector_id` で並べる。同じ vector は良い方の 1 票だけを残し、内部の取得件数（最大 50）で切ってから dense と融合する。
+- code の arm が当たるのは、`tokenizer_kind` が `code` の行だけである。今の取り込みは文書と Wiki を `nat` で書くので、当たるのは `code` で残っている旧い行に限る。全文の trigram の索引は持たない。
+- `fusion: dense_only` では arm を引かず、準備状況だけを数える。
+
+### 抜粋の作り方
+
+絞り込みと本文の補完の後、本文が空でない候補（最大 50 件）について作る。
 
 1. 版・バイト数・断片の候補だけを先に読む。
 2. keyword の順位、同じなら `vector_id` の順に、原文の合計 1 MiB を割り当てる。入らない候補は飛ばして後ろを見る。
 3. 原文を最大 5 件ずつ読み、位置の対応表は 1 件ずつ作る。対応表は保存しない。
-4. 版・hash（body・source・raw）・path・バイト数・分かち書きの再計算の一致、断片が一意なこと、サロゲートの境目を確かめて切り出す。抜粋には、元の版と、body・source・raw・excerpt の hash が付く。
+4. 版・hash（body・source・raw）・path・バイト数・分かち書きの再計算の一致、断片が一意なこと、サロゲートの境目を確かめて切り出す。抜粋には、元の版と、body・source・raw・excerpt の hash が付く。`start` と `end` は、path + 改行 2 つ + 本文を 1 本の文字列と見た UTF-16 の座標である。
 
-全文の準備状況（`doc_context_coverage`）は候補より前の別の `SELECT` で数えるので、同時に更新があると候補と少しずれることがある。`total` が 0 なら対象の資料が無く、このとき `status` は `complete` になるが、repository 全体の準備が済んだという意味ではない。`total` が 0 でなく候補が 0 件なら、資料はあるが語に一致しなかったことを表す。準備済みの資料でも、先頭の trigram の証拠は補助の票として引く。全文の trigram の索引は持たない。先頭の code の一致だけで位置が得られない候補は、理由 `code_only_prefix` と従来の本文を返す。詳しくは [文書の一致コンテキスト](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/7-matched-context.ja.md)。
+抜粋を作れない候補も結果に残り、従来の本文と `matched_context_fallback` を返す。
+
+| 理由 | 意味 |
+|---|---|
+| `unprepared`、`stale_source`、`out_of_range` | 全文が無い、今の先頭や索引の版と合わない、上限を超えた |
+| `no_full_sparse_position`、`code_only_prefix` | 全文はあるが全文の arm に当たっていない（dense だけの候補など）、code の一致だけで位置が無い |
+| `source_budget`、`request_budget`、`candidate_limit` | 1 資料の上限、原文の合計、50 件の枠に入らない |
+| `source_changed_or_missing`、`version_mismatch` | 読む間に更新か削除があった |
+| `missing_source`、`byte_mismatch`、`path_mismatch`、`hash_mismatch`、`segmentation_mismatch` | 保存した全文の照合に落ちた |
+| `ambiguous_fragment`、`invalid_span` | 断片が一意でない、原文の範囲に安全に写せない |
+| `full_index_unavailable`、`source_read_failed`、`validation_failed`、`missing_base_content` | 索引か原文を読めない、照合の途中で失敗した、従来の本文も空 |
+
+### 準備状況の数え方
+
+`doc_context_coverage` は候補より前の別の `SELECT` で数えるので、同時に更新があると候補と少しずれることがある。`status` は、`full` が `total` と等しければ `complete`、1 件以上なら `partial`、0 件なら `unprepared`、全文の索引を読めなければ `unavailable`（件数は `null`）である。`total` が 0 なら対象の資料が無く、このとき `status` は `complete` になるが、repository 全体の準備が済んだという意味ではない。`total` が 0 でなく候補が 0 件なら、資料はあるが語に一致しなかったことを表す。

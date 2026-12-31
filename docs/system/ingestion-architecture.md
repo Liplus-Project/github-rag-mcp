@@ -107,6 +107,28 @@ The walking position, the lap's start and the embedding baseline follow R-5, R-7
 
 Each call of `/admin/backfill-wiki` is its own invocation and has its own run budget. One lap takes about `ceil(pages / limit)` calls.
 
+## Document full text
+
+Two paths write the full text of docs and Wiki pages ([Storage architecture](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/system/storage-architecture.md) "Document full text"). What must be satisfied is in [Document full text and matched context](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.md).
+
+**Ingestion with storage on** (`DOC_SPARSE_CONTEXT_ENABLED = "true"`)
+
+- The prefix row and the full-text row are written in one D1 batch, and the version in `IssueStore`'s record advances after it succeeds. Failures are picked up as in the doc and Wiki rows of "How failures are left behind" below.
+- A source over a limit is not a failure. It counts as processed and the record's version advances.
+- Doc cron uses the tree's blob SHA as the version and confirms that the original fetched from the Git Blob API hashes to it. Push computes the blob SHA from the body read through the contents API. Wiki uses the body's SHA-256.
+- With storage off, neither the full-text row nor `search_docs.source_version` is written. When a prepared source is updated, only the record's version advances and `source_version` keeps the previous one.
+
+**The operator's preparation** (`POST /admin/backfill-doc-sparse`)
+
+1. Read `search_docs` rows in rowid order and confirm that each row's update time matches the `IssueStore` record.
+2. Fetch the original the record's version points to: docs from the Git Blob API, Wiki pages from raw with the recorded extension. Cron's ETag and "unchanged" checks are not involved. Only the current Wiki body can be fetched, so a past version cannot be recovered.
+3. Confirm that the original's hash matches the record's version and that the prefix built from it matches the stored one, then read the record again.
+4. A plan only checks that the prefix is still as it was read, and writes nothing. Apply writes on the condition that version, body, type, repository, path, update time, index time and `source_revision` are all still as read (compare-and-swap).
+
+A source where any of these does not match is reported as a conflict. When only `search_docs.source_version` is behind the record (an old row with an empty version included), it is not a conflict: apply corrects the version, and writes the full text in the same batch only if that `UPDATE` took effect on one row. Correcting the version adds 1 to `source_revision` and drops the previous full text, and the new one is tied to the generation after the increment. If the race is lost both write 0 rows, and if the batch fails both are rolled back.
+
+Originals are read with a cap: Wiki pages up to the remaining byte budget; docs up to remaining budget × 1.4 + 4096 bytes of JSON response (base64 and its envelope), compared with the remaining budget again after decoding. Ingestion with storage on has no cap on fetching; only the storage limits apply.
+
 ## Embedding batches
 
 `src/pipeline/embedding.ts` splits a commit's files into batches.

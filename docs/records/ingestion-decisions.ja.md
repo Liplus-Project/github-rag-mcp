@@ -87,6 +87,15 @@ webhook・cron・Wiki・埋め込み・修復について、今の形を選ん�
 - **見送りは確認の枠だけを使う。** 削除の枠に付けると、候補の並びが決まっているので、同じ見送りが毎回枠を埋め、その後ろの本当に消えたページに届かない。
 - **割合の警告は何も決めない。** 大きな整理と一覧の欠けを、割合では区別できない。
 
+## 文書の全文
+
+要求: [文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md) R-1〜R-4
+
+- **先頭の索引とは別の表と FTS にする。** 先頭の FTS に全文を入れると、既定の検索の語の集合と IDF が変わる。
+- **先頭の世代を、アプリではなく trigger で数える。** 既定の取り込みは 0009 より前と同じ SQL のままにする。本文の後半だけが変わると、先頭の本文・時刻・版がどれも同じままの更新があり、値の比較だけでは見分けられない。
+- **版だけが古い資料を、競合のまま残さない。** 全文保存が無効の間に更新された資料は、索引の行の版が前のままになる。これを競合とすると、二度と準備できない。原文・hash・先頭を確かめ直せるなら、版を直して結ぶ。
+- **戻り先は D1 Time Travel にする。** 2026-10-13 の本番の確認で、D1 全体の export は FTS5 の仮想表に対応せず失敗し、バックアップは作れなかった。Time Travel の info は成功して bookmark を控えた。restore は実行しておらず、復元の手順は検証していない（[当時の記録](https://github.com/Liplus-Project/github-rag-mcp/issues/284#issuecomment-6148402173)）。仮想表のある database を export できないことは、2026-12-31 に [D1 の文書](https://developers.cloudflare.com/d1/best-practices/import-export-data/) で確かめ直した。
+
 ## 埋め込みの batch
 
 要求: [埋め込みと索引への書き込み](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/embedding-and-indexing.ja.md) R-5

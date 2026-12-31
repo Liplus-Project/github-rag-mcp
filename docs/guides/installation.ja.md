@@ -588,6 +588,71 @@ GitHub App の callback URL が worker 側 URL と完全一致していない。
 
 ## Doc/wiki 全文 sparse 準備
 
-operator 経路と enable より先に migration 0009 を適用し（既定 off の ingest・検索は新 schema 不要）、準備中は `DOC_SPARSE_CONTEXT_ENABLED="false"` を保つ。認証済み `POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc` は plan が既定。計画と Time Travel bookmark と復旧の影響対象を確認した後（2026-10-13 の full export は FTS/virtual table 未対応で失敗、restore 未実行）だけ `apply=true` を指定する。1 回は最大 10 資料・decoded source 1 MiB、返る `next_cursor` を `cursor` に渡し、競合・error を確認する。wiki は `type=wiki_doc` で別処理。`POST /admin/doc-sparse-stats?repo=owner/repo&type=doc` で索引済み prefix owner の coverage を観察する。[完全な契約](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/6-full-sparse-sources.ja.md)に予算と rollout 境界を固定している。embedding と検索応答は変わらない。
+取り込みの上限（8000 文字）より後ろを、`doc_context: matched` の検索で引けるようにする準備である。しなくても既定の取り込みと検索は動く。準備しても、埋め込みと既定の検索の応答は変わらない。何を満たすかは [文書の全文索引と一致箇所](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.ja.md) にある。
 
-この 2 経路には既存 Worker secret と同じ値を `GITHUB_TOKEN` ヘッダで送る。完全一致のみを受け入れ、secret が未設定・空なら401。専用 token と Authorization bearer は認証に使わない。追加の secret provision は不要。source 取得は Worker の GitHub 読み取り token（5 章）を使い、既存 admin 経路は変えない。secret の値を設定ファイルや chat に置かない。
+### 始める前に
+
+1. 戻り先を控える。`wrangler d1 time-travel info github-rag-fts` の bookmark と、対象の repository・種類・件数を手元に残す。migration の前と、`apply=true` の前の両方で取り直す。
+2. migration 0009 を適用する。準備の endpoint と有効化の両方に要る。既存の先頭の本文・FTS5 の表・vector は変わらない。
+
+   ```bash
+   wrangler d1 migrations apply github-rag-fts --remote
+   ```
+
+3. 準備の間は `DOC_SPARSE_CONTEXT_ENABLED = "false"` のままにする。`false` でも、準備の済んだ資料は `matched` で引ける。
+
+2 つの endpoint には、既存の Worker secret と同じ値を `GITHUB_TOKEN` ヘッダで送る。完全一致のみを受け入れ、secret が未設定・空なら 401 を返す。専用 token と Authorization bearer は認証に使わない。追加の secret は要らない。文書の原文の取得には Worker の GitHub 読み取り token（5 章）を使う。secret の値を設定ファイル・repository・chat に置かない。
+
+### 準備する
+
+```text
+POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc
+```
+
+- `type` — `doc` か `wiki_doc`。別々に進める
+- `apply` — `true` のときだけ書く。省略すると計画で、原文を取って確かめるだけで保存しない
+- `limit` — 1 回の資料の数、`1..10`（既定 `5`）
+- `max_bytes` — 1 回に読む原文の合計、既定・最大とも 1 MiB
+- `cursor` — 再開位置（既定 `0`）。前回の応答の `next_cursor` を渡す
+- `force` — `true` なら、同じ版で準備済みの資料も判定し直す
+
+1. 計画を読み、対象・競合・エラーを確かめる。
+2. bookmark と、restore したときに影響を受ける範囲を確かめてから、同じ引数に `apply=true` を足す。
+3. 結果を見てから次の `cursor` へ進む。全 repository を一度に流さない。`next_cursor` が `null` なら終わりである。
+
+同じ資料への適用を繰り返しても、全文・索引・vector は増えない。
+
+応答は、対象の `repo`・`type`、`observed_at`、`source_bytes`（読み終えた原文の合計）、`budget_exhausted`（読めなかった分で上限に達した場合も `true`）、`counts`、資料ごとの `results`（版・状態・理由・大きさ）、`next_cursor` を持つ。
+
+| `status` | 意味 | することと `next_cursor` |
+|---|---|---|
+| `success` | 全文を準備した（計画では、できる） | 進む。`prefix_version_repair: true` は、索引の行に残った古い版も直す印 |
+| `unchanged` | 同じ版で準備済み | 進む |
+| `out_of_range` | 上限を超え、先頭だけの扱い | 進む。次の版か `force=true` で判定し直す |
+| `missing` | 記録か GitHub の原文が無い | 進む。直した後、`cursor` を手前に戻して呼び直す |
+| `conflict` | 版か先頭が一致しない、または確かめられない | 同上。`source_byte_limit_unverified` は、始めの予算でも原文が収まらず、その回の残りの取得を止めた印 |
+| `retryable_error` | 取得か書き込みの失敗。`byte_budget_deferred` は残りの予算が足りなかっただけ | その資料の手前に留まる。同じ `cursor` で呼び直す |
+
+準備の状況は次で数える。
+
+```text
+POST /admin/doc-sparse-stats?repo=owner/repo&type=doc
+```
+
+`rows` は状態（`full` / `out_of_range` / `unprepared` / `version_mismatch`）と索引の版ごとの件数と合計の大きさである。`legacy_version_unverified` は、全文はあるが索引の行に版の記録が無い件数。数えるのは索引済みの資料で、repository の今のファイルの数ではない。
+
+### 取り込みでも全文を保つ
+
+0009 の適用の後で `DOC_SPARSE_CONTEXT_ENABLED = "true"` にして deploy すると、文書と Wiki の取り込みが全文も書く。`false` の間に更新された資料は全文が無効になり、先頭だけの扱いに戻る。
+
+### 元に戻す
+
+普段の戻し方は、`DOC_SPARSE_CONTEXT_ENABLED` を `"false"` に戻して全文の書き込みを止めることである。既定の検索と先頭の取り込みは続く。
+
+D1 全体の restore は、これとは別の判断である。
+
+- 全文だけでなく、同じ D1 にあるほかの索引と関係エッジもその時点へ戻り、実行中の query と transaction は取り消される（[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)）。控えた bookmark と影響の範囲を確かめてから行う。
+- 実行の間は、webhook・cron・管理 endpoint からの D1 への書き込みを止める。
+- Durable Object と Vectorize は一緒に戻らない。restore の後で、構造化ストアの版・vector・先頭の行がそろっているかを別に確かめる。
+- D1 の export は仮想表を扱えないので、この database のバックアップにはならない（[D1 import/export](https://developers.cloudflare.com/d1/best-practices/import-export-data/)）。データの入った今の D1 への import だけを復元の保証にしない。空の D1 へ import して binding を切り替える方法は、完全なバックアップがあり、手順を検証できた場合に限る。
+- この手順での restore は、まだ実行も検証もしていない（[経緯](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/records/ingestion-decisions.ja.md)「文書の全文」）。

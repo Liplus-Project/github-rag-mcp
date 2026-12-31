@@ -134,7 +134,7 @@ bot (`sender.login` が `[bot]` で終わる) と trim 後 10 文字未満の bo
 | `query` | string (省略可) | 自然言語クエリ。省略または空文字で scan モード。 |
 | `repo` | string | repository で絞り込み。フルスラッグ (`owner/repo`) の完全一致。短いリポジトリ名は1件もマッチせず、search / scan モードはそれをレスポンスの `filters_unmatched` に `"repo"` として報告します。 |
 | `path_prefix` | string | repository-relative directory prefix で doc を絞り込み。`type: "doc"`、末尾 `/`、UTF-8で64 byte以内が必須。 |
-| `doc_context` | `prefix` / `matched` | 既定 prefix。matched は非空 query と doc/wiki_doc が必須、scan/vector_ids はエラー。準備済み全文を検索し、rerank:false でも検証済みの有界 matched_context を返す。coverage は語一致前の scope を数え、未準備の後半は検索できない。live include_content は別欄。[契約](docs/7-matched-context.ja.md)。 |
+| `doc_context` | `prefix` / `matched` | 既定 prefix。matched は非空 query と doc/wiki_doc が必須、scan/vector_ids はエラー。準備済み全文を検索し、rerank:false でも検証済みの有界 matched_context を返す。coverage は語一致前の scope を数え、未準備の後半は検索できない。live include_content は別欄。[契約](docs/requirements/document-full-text.ja.md)。 |
 | `state` | `"open"` / `"closed"` / `"all"` | state で絞り込み (既定 `all`)。 |
 | `labels` | string[] | label 名で AND 絞り込み。 |
 | `milestone` | string | milestone title で絞り込み。 |
@@ -294,7 +294,7 @@ search モードは 2 つの軸を分けて返します。単一順位への融�
 - [Liplus-Project/github-webhook-mcp](https://github.com/Liplus-Project/github-webhook-mcp)
 - [Liplus-Project/liplus-language](https://github.com/Liplus-Project/liplus-language)
 
-doc/wiki の全文 sparse source の準備は、既定で無効の運用者向け基盤で、通常の検索からは独立しています。[保存契約と有界の plan/apply 手順](docs/6-full-sparse-sources.ja.md)を参照してください。運用者による準備と有効化より先に migration 0009 を適用します。既定で無効のままの ingest と検索は、0009 がなくても使えます。
+doc/wiki の全文 sparse source の準備は、既定で無効の運用者向け基盤で、通常の検索からは独立しています。[要求](docs/requirements/document-full-text.ja.md)と[有界の plan/apply 手順](docs/guides/installation.ja.md#docwiki-全文-sparse-準備)を参照してください。運用者による準備と有効化より先に migration 0009 を適用します。既定で無効のままの ingest と検索は、0009 がなくても使えます。
 
 2つの sparse 運用者向け endpoint は、既存の Worker secret `GITHUB_TOKEN` を `GITHUB_TOKEN` ヘッダーに要求します（完全一致）。secret が未設定または空なら 401 を返し、専用 token と Authorization bearer の資格情報は拒否します。secret の追加登録は不要です。
 

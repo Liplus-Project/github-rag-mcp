@@ -588,6 +588,71 @@ The GitHub App callback URL does not exactly match the worker callback URL.
 
 ## Full sparse doc/wiki preparation
 
-Migration 0009 must precede these operator endpoints and enable. Default-off ingest and search need no new schema. Keep `DOC_SPARSE_CONTEXT_ENABLED="false"` while preparing. The authenticated `POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc` endpoint defaults to plan; use `apply=true` only after reading the plan and confirming the Time Travel bookmark/recovery scope (full export failed on FTS/virtual tables in the 2026-10-13 operator check; no restore was executed). Process at most 10 sources and 1 MiB decoded source bytes per call, pass the returned `next_cursor` as `cursor`, and examine conflicts/errors before continuing. Use `type=wiki_doc` separately. `POST /admin/doc-sparse-stats?repo=owner/repo&type=doc` reports coverage of indexed prefix owners. See [the complete contract](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/6-full-sparse-sources.ja.md) for limits and rollout boundaries. Neither operation embeds or changes retrieval.
+This prepares text beyond the ingest ceiling (8000 characters) so that `doc_context: matched` searches can find it. Default ingestion and search work without it, and preparing changes neither embeddings nor default search responses. What must be satisfied is in [Document full text and matched context](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/document-full-text.md).
 
-Send the existing Worker secret value in the `GITHUB_TOKEN` header to both sparse operator endpoints. Authentication requires an exact match and returns 401 for an unset or empty secret. Dedicated tokens and Authorization bearer credentials are rejected. No additional secret provisioning is required. GitHub source acquisition uses the Worker GitHub read token (section 5); existing older admin authentication is unchanged. Keep secret values out of configuration files and chat.
+### Before you start
+
+1. Note the way back: keep the bookmark from `wrangler d1 time-travel info github-rag-fts`, and the repository, type and counts you are about to touch. Take them again both before the migration and before `apply=true`.
+2. Apply migration 0009. Both the preparation endpoints and enabling need it. Existing prefix bodies, FTS5 tables and vectors do not change.
+
+   ```bash
+   wrangler d1 migrations apply github-rag-fts --remote
+   ```
+
+3. Keep `DOC_SPARSE_CONTEXT_ENABLED = "false"` while preparing. Prepared sources can be searched with `matched` even while it is `false`.
+
+Send the existing Worker secret value in the `GITHUB_TOKEN` header to both endpoints. Only an exact match is accepted, and an unset or empty secret returns 401. Dedicated tokens and Authorization bearer credentials are not accepted. No additional secret is needed. Doc originals are fetched with the Worker's GitHub read token (section 5). Keep secret values out of configuration files, the repository and chat.
+
+### Prepare
+
+```text
+POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc
+```
+
+- `type` — `doc` or `wiki_doc`; run them separately
+- `apply` — writes only when `true`. Omitted, the call is a plan: it fetches and checks originals but stores nothing
+- `limit` — sources per call, `1..10` (default `5`)
+- `max_bytes` — total bytes of originals per call; default and maximum 1 MiB
+- `cursor` — where to resume (default `0`); pass the previous response's `next_cursor`
+- `force` — `true` judges sources again even when already prepared at the same version
+
+1. Read the plan and check the targets, conflicts and errors.
+2. Confirm the bookmark and what a restore would affect, then add `apply=true` to the same parameters.
+3. Look at the result before moving to the next `cursor`. Do not run every repository at once. A `next_cursor` of `null` means the end.
+
+Applying to the same source again adds no full text, index entry or vector.
+
+The response carries the target `repo` and `type`, `observed_at`, `source_bytes` (total of the originals read completely), `budget_exhausted` (also `true` when the cap was hit by an original that was not obtained), `counts`, per-source `results` (version, status, reason, sizes) and `next_cursor`.
+
+| `status` | Meaning | What to do, and `next_cursor` |
+|---|---|---|
+| `success` | Full text prepared (in a plan: it can be) | Moves on. `prefix_version_repair: true` marks that an old version left on the index row is corrected too |
+| `unchanged` | Already prepared at the same version | Moves on |
+| `out_of_range` | Over a limit; treated as prefix-only | Moves on. Judged again at the next version or with `force=true` |
+| `missing` | The record or the GitHub original does not exist | Moves on. After fixing it, call again with an earlier `cursor` |
+| `conflict` | The version or prefix does not match, or cannot be verified | Same. `source_byte_limit_unverified` means the original did not fit even the initial budget and the call stopped fetching |
+| `retryable_error` | Fetching or writing failed. `byte_budget_deferred` only means the remaining budget was too small | Stays before that source. Call again with the same `cursor` |
+
+Count the state of preparation with:
+
+```text
+POST /admin/doc-sparse-stats?repo=owner/repo&type=doc
+```
+
+`rows` gives counts and total sizes per state (`full` / `out_of_range` / `unprepared` / `version_mismatch`) and index version. `legacy_version_unverified` counts sources that have full text but no version on the index row. It counts indexed sources, not the files now in the repository.
+
+### Keep full text at ingest too
+
+After 0009 is applied, set `DOC_SPARSE_CONTEXT_ENABLED = "true"` and deploy; doc and Wiki ingestion then writes full text as well. A source updated while it is `false` loses its full text and goes back to prefix-only.
+
+### Going back
+
+The usual way back is to set `DOC_SPARSE_CONTEXT_ENABLED` to `"false"`, which stops full-text writes. Default search and prefix ingestion continue.
+
+Restoring the whole D1 database is a separate decision.
+
+- It takes back not only full text but every other index and the relation edges in the same D1 database, and cancels queries and transactions in flight ([D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)). Confirm the noted bookmark and the affected scope first.
+- Stop D1 writes from the webhook, cron and admin endpoints while it runs.
+- Durable Objects and Vectorize do not go back with it. After a restore, check separately that the structured store's versions, the vectors and the prefix rows agree.
+- D1 export cannot handle virtual tables, so it is not a backup of this database ([D1 import/export](https://developers.cloudflare.com/d1/best-practices/import-export-data/)). Do not rely on importing into the populated D1 database as the only guarantee of recovery. Importing into an empty D1 database and switching the binding is an option only with a complete backup and a verified procedure.
+- A restore for this procedure has not been run or verified yet ([background](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/records/ingestion-decisions.md) "Document full text").
