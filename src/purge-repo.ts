@@ -10,8 +10,9 @@
  * call leaves the rows in place and is simply repeated.
  */
 import type { Env } from "./types.js";
+import { deleteVectors } from "./vector-delete.js";
 
-/** Rows removed per call. `deleteByIds` is sent once per call, with at most this many IDs. */
+/** Rows removed per call. */
 export const DEFAULT_REPO_PURGE_LIMIT = 500;
 export const MAX_REPO_PURGE_LIMIT = 500;
 
@@ -68,7 +69,7 @@ export async function purgeRepo(
   ).results;
   let edges = 0;
   if (batch.length > 0) {
-    await env.VECTORIZE.deleteByIds(batch.map((row) => row.vector_id));
+    await deleteVectors(env.VECTORIZE, batch.map((row) => row.vector_id));
     const last = batch[batch.length - 1].rid;
     const [toRows] = await env.DB_FTS.batch([
       env.DB_FTS
