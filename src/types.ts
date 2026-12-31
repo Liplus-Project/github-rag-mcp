@@ -228,8 +228,10 @@ export interface Env extends OAuthEnv {
   /** Full doc/wiki sparse ownership; enabled only by the literal "true", default off. */
   DOC_SPARSE_CONTEXT_ENABLED?: string;
   AI: Ai;
-  /** Value the admin endpoints match against their `GITHUB_TOKEN` header. Also the GitHub
-   *  read token while `GITHUB_APP_PRIVATE_KEY` is not registered (`wrangler secret put`). */
+  /** Value the admin endpoints match against their `ADMIN_TOKEN` header (`wrangler secret put`).
+   *  While unset they answer 401 — see `./admin-auth.ts`. */
+  ADMIN_TOKEN?: string;
+  /** GitHub read token while `GITHUB_APP_PRIVATE_KEY` is not registered (`wrangler secret put`). */
   GITHUB_TOKEN: string;
   /** GitHub App ID whose installation token reads GitHub (not secret, `[vars]`). */
   GITHUB_APP_ID?: string;

@@ -29,9 +29,9 @@ const store = () => env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global"));
 async function purge(query: string, polled = "synthetic/polled"): Promise<Response> {
   const ctx = createExecutionContext();
   const response = await worker.fetch(
-    new Request(`https://rag.example.com/admin/purge-repo?${query}`, { method: "POST", headers: { GITHUB_TOKEN: TOKEN } }),
+    new Request(`https://rag.example.com/admin/purge-repo?${query}`, { method: "POST", headers: { ADMIN_TOKEN: TOKEN } }),
     {
-      ...env, DB_FTS: env.DB_FTS, ISSUE_STORE: env.ISSUE_STORE, GITHUB_TOKEN: TOKEN, POLL_REPOS: polled,
+      ...env, DB_FTS: env.DB_FTS, ISSUE_STORE: env.ISSUE_STORE, ADMIN_TOKEN: TOKEN, POLL_REPOS: polled,
       VECTORIZE: {
         deleteByIds: async (ids: string[]) => {
           if (vectorsFail) throw new Error("vectorize down");

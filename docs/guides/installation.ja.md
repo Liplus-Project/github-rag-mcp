@@ -142,6 +142,7 @@ Cloudflare に次の secret を設定する。
 - `GITHUB_CLIENT_SECRET`
 - `GITHUB_TOKEN`
 - `GITHUB_WEBHOOK_SECRET`
+- `ADMIN_TOKEN`（[管理 endpoint の合言葉](#管理-endpoint-の合言葉)を参照）
 
 例:
 
@@ -152,7 +153,47 @@ echo "<github-token>" | wrangler secret put GITHUB_TOKEN
 echo "<webhook-secret>" | wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
-`GITHUB_TOKEN` は管理 endpoint の認証に使う。次の GitHub App を設定するまでは、Worker が GitHub を読む token も兼ねる。
+`GITHUB_TOKEN` は、下の GitHub App を設定するまで、Worker が GitHub を読む token である。
+
+### 管理 endpoint の合言葉
+
+管理 endpoint（`/admin/*`）はすべて、`ADMIN_TOKEN` ヘッダが Worker secret の `ADMIN_TOKEN` と完全一致するときだけ動く。secret が未設定・空の間は、すべて 401 を返す。`GITHUB_TOKEN` と Authorization bearer は受け入れない。値はこのためだけに作った乱数にし、GitHub の token を使わない。次の手順は人が行う。値を chat、issue、commit、設定ファイル、`[vars]` に置かない。
+
+1. リポジトリのルートで乱数の値を作り、Worker secret に登録する。次のコマンドは値を表示せず、クリップボードに残す。
+
+   ```powershell
+   $bytes = New-Object byte[] 32
+   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+   $adminToken = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+   $adminToken | npx wrangler secret put ADMIN_TOKEN
+   Set-Clipboard $adminToken
+   ```
+
+   ```bash
+   admin_token="$(openssl rand -hex 32)"
+   printf %s "$admin_token" | npx wrangler secret put ADMIN_TOKEN
+   printf %s "$admin_token" | pbcopy   # Windows: clip.exe / Linux: xclip -selection clipboard
+   ```
+
+   `wrangler secret put` は、次の節の手順 4 にある理由で拒否されることがある。
+
+2. 同じ値を、endpoint を呼ぶ側の環境変数 `ADMIN_TOKEN` に入れる。Pullcept の席の環境変数のように、暗号化して保存される所を使う。動いているプロセスには新しい変数が見えないので、起動し直す。
+3. クリップボードを消し、値を作った shell を閉じる。
+4. 下の `dry_run=true` のような、何も変えない呼び出しで確かめる。ヘッダがあれば 200、無ければ 401 になる。
+
+ヘッダは変数の名前で渡し、値がコマンドラインや履歴に残らないようにする。
+
+```powershell
+Invoke-RestMethod -Method Post -Headers @{ ADMIN_TOKEN = $env:ADMIN_TOKEN } `
+  -Uri 'https://<your-worker>.workers.dev/admin/purge-repo?repo=owner/old-name&dry_run=true'
+```
+
+```bash
+printf 'ADMIN_TOKEN: %s' "$ADMIN_TOKEN" | curl -X POST -H @- \
+  'https://<your-worker>.workers.dev/admin/purge-repo?repo=owner/old-name&dry_run=true'
+```
+
+値を入れ替えるときは、同じ手順を繰り返す。新しい値を登録した時点で古い値は使えなくなるので、呼ぶ側は変数を直すまで 401 になる。漏れたおそれがあるときは、すぐに入れ替える。管理 endpoint をすべて閉じるには `npx wrangler secret delete ADMIN_TOKEN` を実行する。
 
 ### Worker の GitHub 読み取り用の GitHub App
 
@@ -256,7 +297,7 @@ POST /admin/reset-hashes?repo=owner/repo
 
 認証:
 
-- `GITHUB_TOKEN` header に worker secret と同じ `GITHUB_TOKEN` を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 対象は repository の全種類（issue / PR、release、コメント、review、文書、Wiki、commit diff）で、すべて埋め込み直す。全文索引の行はその場で消え、後の cron が 1 run ごとの上限の中で戻していく。特に commit diff は 1 時間に最大 5 commit ずつ過去へ遡るので、履歴の長い repository では戻るまで何日もかかる。その間、ベクトル検索の側は元の行のまま使える。
 
@@ -290,7 +331,7 @@ POST /admin/diff-watermark?repo=owner/repo&since=2026-07-06T00:00:00Z
 
 認証:
 
-- `GITHUB_TOKEN` header に worker secret と同じ `GITHUB_TOKEN` を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 運用上の注意:
 
@@ -322,7 +363,7 @@ POST /admin/backfill-fts-segments
 
 認証:
 
-- `GITHUB_TOKEN` header に worker secret と同じ `GITHUB_TOKEN` を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 Response:
 
@@ -355,7 +396,7 @@ POST /admin/backfill-wiki?repo=owner/repo
 
 認証:
 
-- `GITHUB_TOKEN` ヘッダに worker secret と同じ値を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 レスポンス:
 
@@ -412,7 +453,7 @@ POST /admin/purge-legacy-vectors?repo=owner/repo
 
 認証:
 
-- `GITHUB_TOKEN` ヘッダに worker secret と同じ値を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 レスポンス:
 
@@ -453,7 +494,7 @@ POST /admin/backfill-issue-state?repo=owner/repo
 
 認証:
 
-- `GITHUB_TOKEN` ヘッダに worker secret と同じ値を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 レスポンス:
 
@@ -494,7 +535,7 @@ POST /admin/backfill-issue-index?repo=owner/repo
 
 認証:
 
-- `GITHUB_TOKEN` ヘッダに worker secret と同じ値を送る
+- `ADMIN_TOKEN` ヘッダに worker secret の `ADMIN_TOKEN` と同じ値を送る（5 章）
 
 レスポンス:
 
@@ -601,7 +642,7 @@ GitHub App の callback URL が worker 側 URL と完全一致していない。
 
 3. 準備の間は `DOC_SPARSE_CONTEXT_ENABLED = "false"` のままにする。`false` でも、準備の済んだ資料は `matched` で引ける。
 
-2 つの endpoint には、既存の Worker secret と同じ値を `GITHUB_TOKEN` ヘッダで送る。完全一致のみを受け入れ、secret が未設定・空なら 401 を返す。専用 token と Authorization bearer は認証に使わない。追加の secret は要らない。文書の原文の取得には Worker の GitHub 読み取り token（5 章）を使う。secret の値を設定ファイル・repository・chat に置かない。
+2 つの endpoint には、Worker secret の `ADMIN_TOKEN` と同じ値を `ADMIN_TOKEN` ヘッダで送る（5 章）。文書の原文の取得には Worker の GitHub 読み取り token（5 章）を使う。secret の値を設定ファイル・repository・chat に置かない。
 
 ### 準備する
 

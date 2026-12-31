@@ -11,7 +11,7 @@ Run the Worker's own GitHub reads (cron, push webhook, admin endpoints) on a tok
 - **R-3 When no token can be obtained** — With a key registered but no token obtainable (an empty or unreadable key, or a missing ID, included), the error is logged and the read fails. There is no fallback to `GITHUB_TOKEN`. Cron ends without advancing any repository; push webhooks and admin calls fail per read. With no read credential at all, cron also ends without doing anything.
 - **R-4 Reuse** — The token lives only in isolate memory and is reused until five minutes before it expires. A changed key or App is not served the old token. After a failure, the next read asks again. It is never written to KV, D1, the Durable Object, logs or responses.
 - **R-5 Budget accounting** — Token requests count as outbound requests in the run budget ([Scheduled ingestion](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/cron-polling.md) R-2). At most one successful request per invocation. A token served from cache is not counted.
-- **R-6 Paths left out** — The Wiki cron does not read the GitHub API and asks for no token. MCP tool reads of GitHub stay on the signed-in user's OAuth token. Admin endpoint authentication stays an exact match on the `GITHUB_TOKEN` header ([Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md) R-1).
+- **R-6 Paths left out** — The Wiki cron does not read the GitHub API and asks for no token. MCP tool reads of GitHub stay on the signed-in user's OAuth token. Admin endpoints are authenticated with `ADMIN_TOKEN`, which is not used to read GitHub ([Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md) R-1).
 
 ## Scope
 
@@ -25,7 +25,7 @@ Run the Worker's own GitHub reads (cron, push webhook, admin endpoints) on a tok
 - **R-3** — When no token can be obtained, each path reads nothing. With neither `GITHUB_TOKEN` nor a key, cron stops. Cron runs on the App alone.
 - **R-4** — The same token is used until five minutes before expiry, and a changed key or App asks again. After a failure a request is made again. On every path, the token, the JWT and the key appear in nothing handed to KV, D1, Vectorize, the Durable Object or the model, nor in logs or return values, and the same holds when the GitHub read fails.
 - **R-5** — Token requests are counted even when every read renews the token. A cached token is not counted.
-- **R-6** — The Wiki cron runs without a usable App and makes no token request. `GITHUB_TOKEN` is used only for admin authentication and keyless reads.
+- **R-6** — The Wiki cron runs without a usable App and makes no token request. `GITHUB_TOKEN` is used only for keyless reads.
 
 ## Verification
 
@@ -36,7 +36,7 @@ CI runs the root `npm test` (`.github/workflows/ci.yml`). In test names, `%s` ex
 - **R-3** — `src/github-app-auth.test.ts` "%s reads nothing when the token cannot be obtained", "cron runs on the App alone, and stops when no credential is configured".
 - **R-4** — `src/github-app-auth.test.ts` "reuses the token until five minutes before it expires", "does not reuse a token across a changed key or App", "asks again after a failure", "%s puts the installation token in no store, log or answer".
 - **R-5** — `src/run-budget.test.ts` "counts the App token request, and not a cached token", "counts token requests, even when every read renews the token".
-- **R-6** — `src/github-app-auth.test.ts` "wiki cron makes no token request and runs without a usable App", "leave env.GITHUB_TOKEN to admin authentication and the fallback mode".
+- **R-6** — `src/github-app-auth.test.ts` "wiki cron makes no token request and runs without a usable App", "leave env.GITHUB_TOKEN to the fallback mode".
 
 ## Implementation
 

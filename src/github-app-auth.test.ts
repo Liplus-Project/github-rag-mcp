@@ -445,8 +445,7 @@ describe("the surfaces that read GitHub", () => {
     expect(logged()).toContain("GITHUB_TOKEN not configured");
   });
 
-  // index.ts and backfill-doc-sparse.ts compare it with the admin header.
-  it("leave env.GITHUB_TOKEN to admin authentication and the fallback mode", () => {
+  it("leave env.GITHUB_TOKEN to the fallback mode", () => {
     const sources = import.meta.glob(["./**/*.ts", "!./**/*.test.ts", "!./**/*.d.ts"], {
       query: "?raw",
       import: "default",
@@ -455,6 +454,6 @@ describe("the surfaces that read GitHub", () => {
     const users = Object.entries(sources)
       .filter(([, source]) => source.includes("env.GITHUB_TOKEN"))
       .map(([path]) => path);
-    expect(users.sort()).toEqual(["./backfill-doc-sparse.ts", "./github-app-auth.ts", "./index.ts"]);
+    expect(users.sort()).toEqual(["./github-app-auth.ts"]);
   });
 });

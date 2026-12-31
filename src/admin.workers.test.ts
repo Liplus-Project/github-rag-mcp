@@ -15,6 +15,7 @@ import entrySource from "./index.ts?raw";
 import { upsertFtsRow } from "./fts.js";
 
 const TOKEN = "synthetic-admin-token";
+const GITHUB_TOKEN = "synthetic-github-token";
 const AT = "2026-01-01T00:00:00Z";
 
 /** Every admin path. Compared with the entry's source below, so a new one cannot skip these tests. */
@@ -51,7 +52,7 @@ afterEach(() => {
 });
 
 function bindings(workerToken: string | undefined): Record<string, unknown> {
-  const bound: Record<string, unknown> = { ...env, GITHUB_TOKEN: workerToken };
+  const bound: Record<string, unknown> = { ...env, GITHUB_TOKEN, ADMIN_TOKEN: workerToken };
   for (const name of ["DB_FTS", "ISSUE_STORE", "VECTORIZE", "AI"]) {
     const value = (env as unknown as Record<string, unknown>)[name];
     Object.defineProperty(bound, name, {
@@ -67,14 +68,14 @@ function bindings(workerToken: string | undefined): Record<string, unknown> {
 
 async function call(
   pathAndQuery: string,
-  opts: { method?: string; token?: string; workerToken?: string | null } = {},
+  opts: { method?: string; token?: string; workerToken?: string | null; headers?: Record<string, string> } = {},
 ): Promise<Response> {
-  const { method = "POST", token, workerToken = TOKEN } = opts;
+  const { method = "POST", token, workerToken = TOKEN, headers = {} } = opts;
   const ctx = createExecutionContext();
   const response = await worker.fetch(
     new Request(`https://rag.example.com${pathAndQuery}`, {
       method,
-      headers: token === undefined ? {} : { GITHUB_TOKEN: token },
+      headers: token === undefined ? headers : { ...headers, ADMIN_TOKEN: token },
     }),
     bindings(workerToken ?? undefined) as never,
     ctx,
@@ -119,6 +120,7 @@ describe("admin endpoint authentication", () => {
       ["no header", undefined],
       ["an empty header", ""],
       ["another token", "synthetic-other-token"],
+      ["the Worker's GitHub token", GITHUB_TOKEN],
       ["a prefix of the token", TOKEN.slice(0, -1)],
       ["the token with a suffix", `${TOKEN}x`],
       ["the token in another case", TOKEN.toUpperCase()],
@@ -129,10 +131,21 @@ describe("admin endpoint authentication", () => {
     });
 
     it.each([
+      ["the GitHub token in the GITHUB_TOKEN header", { GITHUB_TOKEN }],
+      ["the admin token in the GITHUB_TOKEN header", { GITHUB_TOKEN: TOKEN }],
+      ["the admin token as a bearer", { Authorization: `Bearer ${TOKEN}` }],
+    ])("answers 401 to %s and does nothing", async (_label, headers) => {
+      for (const workerToken of [TOKEN, null]) {
+        expect((await call(target, { headers, workerToken })).status).toBe(401);
+      }
+      expect(touched).toEqual([]);
+    });
+
+    it.each([
       ["unset", null],
       ["empty", ""],
     ])("answers 401 while the Worker's token is %s", async (_label, workerToken) => {
-      for (const token of [undefined, "", "undefined", TOKEN]) {
+      for (const token of [undefined, "", "undefined", TOKEN, GITHUB_TOKEN]) {
         expect((await call(target, { token, workerToken })).status).toBe(401);
       }
       expect(touched).toEqual([]);
@@ -315,7 +328,7 @@ describe("/admin/reset-hashes", () => {
       await worker.scheduled(
         { cron: expression, scheduledTime: Date.now(), noRetry() {} } as ScheduledController,
         {
-          ...env, DB_FTS: env.DB_FTS, ISSUE_STORE: env.ISSUE_STORE, GITHUB_TOKEN: TOKEN, POLL_REPOS: repo,
+          ...env, DB_FTS: env.DB_FTS, ISSUE_STORE: env.ISSUE_STORE, GITHUB_TOKEN, POLL_REPOS: repo,
           AI: { run: async () => { embeddings++; return { data: [[0.1]] }; } },
           VECTORIZE: { upsert: async () => undefined, deleteByIds: async () => undefined },
         } as never,

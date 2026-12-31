@@ -20,8 +20,15 @@ Requirements: [Worker GitHub access](https://github.com/Liplus-Project/github-ra
 
 - **Read with the token of an organization's App, not a person's.** The index does not stop when a personal account becomes unusable.
 - **No fallback to `GITHUB_TOKEN` when the App fails.** Reads would keep succeeding on a personal token and hide that the App is broken.
-- **No new secret for the admin endpoints.** They keep using the exact match on the existing `GITHUB_TOKEN`.
 - **A changed token can make ETags stop matching.** On 2026-11-30 the same list's ETag was seen to differ with and without a token. Two installation tokens were not compared. The budget already counts ordinary responses and retries do not depend on 304, so correctness is unaffected.
+
+## Admin endpoints
+
+Requirements: [Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md) R-1
+
+- **A secret of their own, `ADMIN_TOKEN`.** Decided by a human on 2027-01-01. AI sessions call these endpoints, so they hold the value. When it was a GitHub token, a leak opened GitHub too; now it reaches only the management of the index. GitHub reads had already moved to the App's token, so nothing but this authentication still needed `GITHUB_TOKEN` handed out.
+- **This replaces the decision of 2026-10-13** ([#286](https://github.com/Liplus-Project/github-rag-mcp/issues/286)) to add no secret and match the existing `GITHUB_TOKEN`. That issue records no detailed reason for it.
+- **`GITHUB_TOKEN` is not kept as a second way in.** While it works, there is still a reason to hand it out. The cost is that every admin endpoint answers 401 until `ADMIN_TOKEN` is registered.
 
 ## URL-form `client_id` (CIMD)
 

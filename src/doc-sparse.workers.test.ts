@@ -286,44 +286,46 @@ describe('bounded operator backfill', () => {
   });
 
   it('requires operator authentication and rejects invalid/broad scopes', async () => {
-    const live = { ...runtime(), GITHUB_TOKEN: 'test-github-fetch', DOC_SPARSE_ADMIN_TOKEN: 'test-sparse-operator' } as Env;
+    const live = { ...runtime(), GITHUB_TOKEN: 'test-github-fetch', ADMIN_TOKEN: 'test-admin' } as Env;
     const endpoints = ['backfill-doc-sparse', 'doc-sparse-stats'].map(path => `http://test/admin/${path}?repo=sparse/auth&type=doc`);
     const endpoint = endpoints[0];
     for (const endpoint of endpoints) {
       expect((await handleDocSparseAdmin(new Request(endpoint, { method: 'POST' }), live)).status).toBe(401);
       const invalidHeaders: Record<string, string>[] = [
-        { GITHUB_TOKEN: 'wrong' },
+        { ADMIN_TOKEN: 'wrong' },
+        { ADMIN_TOKEN: 'test-github-fetch' },
+        { GITHUB_TOKEN: 'test-github-fetch' },
+        { GITHUB_TOKEN: 'test-admin' },
         { Authorization: 'Bearer test-github-fetch' },
         { Authorization: 'Bearer wrong' },
-        { Authorization: 'Bearer test-sparse-operator' },
-        { GITHUB_TOKEN: 'test-sparse-operator' },
-        { Authorization: 'test-sparse-operator' },
-        { Authorization: 'bearer test-sparse-operator' },
+        { Authorization: 'Bearer test-admin' },
+        { Authorization: 'test-admin' },
+        { Authorization: 'bearer test-admin' },
       ];
       for (const headers of invalidHeaders) {
         expect((await handleDocSparseAdmin(new Request(endpoint, { method: 'POST', headers }), live)).status).toBe(401);
       }
       for (const token of [undefined, '', ' ']) {
-        expect((await handleDocSparseAdmin(new Request(endpoint, { method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' } }),
-          { ...live, GITHUB_TOKEN: token } as unknown as Env)).status).toBe(401);
+        expect((await handleDocSparseAdmin(new Request(endpoint, { method: 'POST', headers: { ADMIN_TOKEN: 'test-admin' } }),
+          { ...live, ADMIN_TOKEN: token } as unknown as Env)).status).toBe(401);
       }
     }
     for (const suffix of ['&limit=11', '&max_bytes=1048577', '&cursor=-1', '&apply=yes']) {
-      expect((await handleDocSparseAdmin(new Request(endpoint + suffix, { method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' } }), live)).status).toBe(400);
+      expect((await handleDocSparseAdmin(new Request(endpoint + suffix, { method: 'POST', headers: { ADMIN_TOKEN: 'test-admin' } }), live)).status).toBe(400);
     }
-    const planned = await handleDocSparseAdmin(new Request(endpoint, { method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' } }), live);
+    const planned = await handleDocSparseAdmin(new Request(endpoint, { method: 'POST', headers: { ADMIN_TOKEN: 'test-admin' } }), live);
     expect(planned.status).toBe(200); expect(await planned.json()).toMatchObject({ mode: 'plan', scanned: 0 });
     const stats = await handleDocSparseAdmin(new Request('http://test/admin/doc-sparse-stats?repo=sparse/auth&type=doc', {
-      method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' },
+      method: 'POST', headers: { ADMIN_TOKEN: 'test-admin' },
     }), live);
     expect(stats.status).toBe(200);
     expect((await handleDocSparseAdmin(new Request('http://test/admin/doc-sparse-stats?repo=sparse/auth&type=doc', {
-      method: 'POST', headers: { Authorization: 'Bearer test-sparse-operator' },
+      method: 'POST', headers: { Authorization: 'Bearer test-admin' },
     }), live)).status).toBe(401);
     const seeded = await seed('sparse/auth-fetch', 'sparse-auth-fetch', 'auth source');
     mockBlob('auth source', seeded.record.blobSha);
     const applied = await handleDocSparseAdmin(new Request('http://test/admin/backfill-doc-sparse?repo=sparse/auth-fetch&type=doc&apply=true', {
-      method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' },
+      method: 'POST', headers: { ADMIN_TOKEN: 'test-admin' },
     }), live);
     expect(applied.status).toBe(200);
     expect(await applied.json()).toMatchObject({ counts: { success: 1 } });
@@ -333,7 +335,7 @@ describe('bounded operator backfill', () => {
 
   it('reports the preparation counts of the requested repository and type only', async () => {
     const repo = 'sparse/stats';
-    const live = { ...runtime(), GITHUB_TOKEN: 'test-github-fetch' } as Env;
+    const live = { ...runtime(), ADMIN_TOKEN: 'test-admin' } as Env;
     const prepare = async (id: string, body: string, path: string, inRepo = repo) => {
       const { row, record } = await seed(inRepo, id, body, false, path);
       const snap = await prefix(id);
@@ -355,7 +357,7 @@ describe('bounded operator backfill', () => {
 
     const stats = async (type: string) => {
       const response = await handleDocSparseAdmin(new Request(`http://test/admin/doc-sparse-stats?repo=${repo}&type=${type}`, {
-        method: 'POST', headers: { GITHUB_TOKEN: 'test-github-fetch' },
+        method: 'POST', headers: { ADMIN_TOKEN: 'test-admin' },
       }), live);
       expect(response.status).toBe(200);
       return await response.json() as { source_count: number; rows: Array<Record<string, unknown>> };
@@ -376,18 +378,18 @@ describe('bounded operator backfill', () => {
   });
 
   // Runs in workerd: the PKCS#1 wrapping is checked against the runtime's own WebCrypto.
-  it('reads blobs with the App installation token while admin auth stays on GITHUB_TOKEN', async () => {
+  it('reads blobs with the App installation token while admin auth uses ADMIN_TOKEN', async () => {
     const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
       publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
     const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey) as ArrayBuffer);
     const pem = `-----BEGIN RSA PRIVATE KEY-----
 ${btoa(String.fromCharCode(...pkcs8.slice(26)))}
 -----END RSA PRIVATE KEY-----`;
-    const live = { ...runtime(), GITHUB_TOKEN: 'test-admin', GITHUB_APP_ID: '4242', GITHUB_APP_INSTALLATION_ID: '99',
+    const live = { ...runtime(), GITHUB_TOKEN: 'test-github-fetch', ADMIN_TOKEN: 'test-admin', GITHUB_APP_ID: '4242', GITHUB_APP_INSTALLATION_ID: '99',
       GITHUB_APP_PRIVATE_KEY: pem } as Env;
     const { record } = await seed('sparse/app-auth', 'sparse-app-auth', 'app source');
     const post = (token: string) => handleDocSparseAdmin(new Request(
-      'http://test/admin/backfill-doc-sparse?repo=sparse/app-auth&type=doc', { method: 'POST', headers: { GITHUB_TOKEN: token } }), live);
+      'http://test/admin/backfill-doc-sparse?repo=sparse/app-auth&type=doc', { method: 'POST', headers: { ADMIN_TOKEN: token } }), live);
     const authorizations: string[] = [];
     let issue = false;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {

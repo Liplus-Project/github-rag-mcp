@@ -3,8 +3,8 @@
  *
  * Used by the poller, the push webhook, and the admin repair endpoints. MCP tool
  * calls read GitHub with the signed-in user's OAuth token and do not come here.
- * Admin endpoint authentication does not come here either: it stays an exact
- * match on the `GITHUB_TOKEN` header.
+ * Admin endpoint authentication does not come here either: it matches the
+ * `ADMIN_TOKEN` header (`./admin-auth.ts`).
  *
  * Two modes, chosen by whether the `GITHUB_APP_PRIVATE_KEY` secret is registered:
  *

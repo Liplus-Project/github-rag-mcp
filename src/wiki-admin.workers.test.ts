@@ -45,7 +45,7 @@ function bindings(repo: string): never {
     ...env,
     DB_FTS: env.DB_FTS,
     ISSUE_STORE: env.ISSUE_STORE,
-    GITHUB_TOKEN: TOKEN,
+    ADMIN_TOKEN: TOKEN,
     POLL_REPOS: repo,
     AI: { run: async () => ({ data: [[0.1]] }) },
     VECTORIZE: { upsert: async () => undefined, deleteByIds: async () => undefined },
@@ -57,7 +57,7 @@ async function backfill(repo: string, query = ""): Promise<Response> {
   const response = await worker.fetch(
     new Request(`https://rag.example.com/admin/backfill-wiki?repo=${repo}${query}`, {
       method: "POST",
-      headers: { GITHUB_TOKEN: TOKEN },
+      headers: { ADMIN_TOKEN: TOKEN },
     }),
     bindings(repo),
     ctx,

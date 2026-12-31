@@ -15,14 +15,14 @@
  *   GET|POST /oauth/consent -- Show client and redirect URI host; an approval goes on to GitHub
  *   GET /oauth/callback   -- GitHub OAuth callback
  *   GET /oauth/client-metadata.json -- Client ID Metadata Document of the bridge
- *   POST /admin/reset-hashes?repo=owner/repo  -- Reset hashes and watermarks to trigger full re-embedding (requires GITHUB_TOKEN header)
- *   POST /admin/diff-watermark?repo=owner/repo&since=ISO8601[&phase=forward|backfill] -- Rewind the commit-diff poller watermark (requires GITHUB_TOKEN header)
- *   POST /admin/backfill-fts-segments[?repo=owner/repo][&cursor=N][&limit=N] -- Re-segment one batch of natural-language FTS rows (requires GITHUB_TOKEN header)
- *   POST /admin/backfill-wiki?repo=owner/repo[&limit=N][&cursor=SLUG] -- Walk one batch of a repo's wiki without waiting for the :45 cron (requires GITHUB_TOKEN header)
- *   POST /admin/purge-repo?repo=owner/repo[&dry_run=true][&limit=N] -- Remove everything indexed under a repository name no longer polled (requires GITHUB_TOKEN header)
- *   POST /admin/purge-legacy-vectors?repo=owner/repo[&dry_run=true][&surface=doc][&limit=N][&cursor=N] -- Delete pre-migration doc vectors the reap cannot name (requires GITHUB_TOKEN header)
- *   POST /admin/backfill-issue-state?repo=owner/repo[&dry_run=true][&limit=N][&cursor=N] -- Close indexed issue/PR rows GitHub no longer lists as open (requires GITHUB_TOKEN header)
- *   POST /admin/backfill-issue-index?repo=owner/repo[&dry_run=true][&limit=N][&cursor=N] -- Index the issue/PR numbers missing from search_docs (requires GITHUB_TOKEN header)
+ *   POST /admin/reset-hashes?repo=owner/repo  -- Reset hashes and watermarks to trigger full re-embedding (requires ADMIN_TOKEN header)
+ *   POST /admin/diff-watermark?repo=owner/repo&since=ISO8601[&phase=forward|backfill] -- Rewind the commit-diff poller watermark (requires ADMIN_TOKEN header)
+ *   POST /admin/backfill-fts-segments[?repo=owner/repo][&cursor=N][&limit=N] -- Re-segment one batch of natural-language FTS rows (requires ADMIN_TOKEN header)
+ *   POST /admin/backfill-wiki?repo=owner/repo[&limit=N][&cursor=SLUG] -- Walk one batch of a repo's wiki without waiting for the :45 cron (requires ADMIN_TOKEN header)
+ *   POST /admin/purge-repo?repo=owner/repo[&dry_run=true][&limit=N] -- Remove everything indexed under a repository name no longer polled (requires ADMIN_TOKEN header)
+ *   POST /admin/purge-legacy-vectors?repo=owner/repo[&dry_run=true][&surface=doc][&limit=N][&cursor=N] -- Delete pre-migration doc vectors the reap cannot name (requires ADMIN_TOKEN header)
+ *   POST /admin/backfill-issue-state?repo=owner/repo[&dry_run=true][&limit=N][&cursor=N] -- Close indexed issue/PR rows GitHub no longer lists as open (requires ADMIN_TOKEN header)
+ *   POST /admin/backfill-issue-index?repo=owner/repo[&dry_run=true][&limit=N][&cursor=N] -- Index the issue/PR numbers missing from search_docs (requires ADMIN_TOKEN header)
  *
  * Durable Objects:
  *   IssueStore   -- Issue/PR/wiki state store (SQLite-backed)
@@ -31,6 +31,7 @@
  *   Hourly (fallback) -- poll GitHub API for issue/PR updates, generate embeddings, upsert vectors
  */
 
+import { isAdminRequest } from "./admin-auth.js";
 import { backfillSourceIdentities } from "./backfill-source-identities.js";
 import { handleDocSparseAdmin } from "./backfill-doc-sparse.js";
 import type { Env } from "./types.js";
@@ -129,7 +130,7 @@ const innerHandler: ExportedHandler<Env> = {
 
     // Bounded repair from existing canonical DO event IDs; no GitHub fetch or embedding.
     if (request.method === "POST" && url.pathname === "/admin/backfill-source-identities") {
-      if (!env.GITHUB_TOKEN || request.headers.get("GITHUB_TOKEN") !== env.GITHUB_TOKEN) return new Response("Unauthorized", { status: 401 });
+      if (!isAdminRequest(request, env)) return new Response("Unauthorized", { status: 401 });
       try {
         const result = await backfillSourceIdentities(env.DB_FTS, env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global")), { repo: url.searchParams.get("repo") ?? "", cursor: url.searchParams.get("cursor") ?? undefined, limit: Number(url.searchParams.get("limit") ?? 50) });
         return Response.json(result);
@@ -140,10 +141,9 @@ const innerHandler: ExportedHandler<Env> = {
     // POST /admin/reset-hashes?repo=owner/repo
     // Resets: every surface's change-detection state (IssueStore.resetForReEmbed),
     //         and the D1 FTS5 search_docs rows of every type for the repo.
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/reset-hashes") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -196,7 +196,7 @@ const innerHandler: ExportedHandler<Env> = {
     }
 
     // -- Admin: backfill graph edges for a repo's already-indexed items --
-    // POST /admin/backfill-edges?repo=owner/repo  (requires GITHUB_TOKEN header)
+    // POST /admin/backfill-edges?repo=owner/repo  (requires ADMIN_TOKEN header)
     // Re-extracts mention edges from each wiki_doc row's stored content (no GitHub
     // refetch) and writes them to doc_edges. One-off after deploy; live indexing
     // keeps edges current thereafter.
@@ -204,8 +204,7 @@ const innerHandler: ExportedHandler<Env> = {
     // does the same for the related-issue and cites edges from the stored issue / PR
     // bodies (issues #307, #404), one batch per call: pass `nextCursor` back until `done`.
     if (request.method === "POST" && url.pathname === "/admin/backfill-edges") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -283,10 +282,9 @@ const innerHandler: ExportedHandler<Env> = {
     // and rewrites the ones that are still unsegmented. Call it repeatedly, passing
     // the returned `nextCursor` back, until `done` is true. Safe to restart from the
     // beginning: rows already segmented are skipped without a write.
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/backfill-fts-segments") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -341,10 +339,9 @@ const innerHandler: ExportedHandler<Env> = {
     // ceil(pages / limit) calls rather than one (issue #188). Passing
     // `cursor=` (empty) restarts the walk *and the lap* at the head.
     // Each call is its own Worker invocation, hence its own subrequest budget.
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/backfill-wiki") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -396,10 +393,9 @@ const innerHandler: ExportedHandler<Env> = {
     // re-covers the period from `since`. The forward phase then walks that
     // period oldest-first, MAX_DIFF_COMMITS_FORWARD_PER_RUN commits per run,
     // without skipping anything (issue #178).
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/diff-watermark") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -450,10 +446,9 @@ const innerHandler: ExportedHandler<Env> = {
     // POST /admin/purge-repo?repo=owner/repo[&dry_run=true][&limit=N]
     // For the old name of a renamed repository (issue #377). Irreversible, so a name in
     // POLL_REPOS is refused. Call repeatedly until `done` is true.
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/purge-repo") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -489,10 +484,9 @@ const innerHandler: ExportedHandler<Env> = {
     // Rebuilds the pre-`215e2e2` ID (`{repo}#doc-{path}`) for each candidate path
     // and deletes it. No re-embedding: this is a cleanup, not a rebuild
     // (issue #204).
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/purge-legacy-vectors") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -581,10 +575,9 @@ const innerHandler: ExportedHandler<Env> = {
     // only `state` replaced. `/admin/reset-hashes` cannot be used for this — it would
     // trigger a full re-embedding of the repo.
     // Call repeatedly, passing the returned `nextCursor` back, until `done` is true.
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/backfill-issue-state") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -638,10 +631,9 @@ const innerHandler: ExportedHandler<Env> = {
     // cursor is held below the first candidate a call failed to ingest, so an unchanged
     // `nextCursor` with `failed >= 1` means the sweep is blocked on that number (issue
     // #216); pass `cursor = nextCursor + 1` to step over it.
-    // Requires GITHUB_TOKEN header for authentication.
+    // Requires ADMIN_TOKEN header for authentication.
     if (request.method === "POST" && url.pathname === "/admin/backfill-issue-index") {
-      const authHeader = request.headers.get("GITHUB_TOKEN");
-      if (!authHeader || authHeader !== env.GITHUB_TOKEN) {
+      if (!isAdminRequest(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
 
