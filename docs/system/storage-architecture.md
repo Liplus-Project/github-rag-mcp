@@ -75,7 +75,22 @@ Migration 0008 added the identities of comments and reviews (`comment_id`, `revi
 
 ### Document full text
 
-`doc_sparse_sources` holds the full text of docs and Wiki pages, one row per source, and `doc_sparse_fts_v1` indexes only rows whose full text is held (migration 0009). `source_version` and `source_revision` on `search_docs` express the prefix's version, and a trigger drops the old full text when the prefix changes. The detailed contract is in [Full sparse sources (Japanese)](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/6-full-sparse-sources.ja.md).
+`doc_sparse_sources` holds the full text of docs and Wiki pages, one row per source (unique on `vector_id`), and `doc_sparse_fts_v1` indexes only rows whose full text is held (migration 0009). `search_docs` still owns the metadata, and 0009 does not change the prefix bodies, the FTS5 tables over them, or the vectors.
+
+| Holds | Columns |
+|---|---|
+| The source version and the prefix it is tied to | `source_version`, `prefix_indexed_at` (when the prefix was indexed), `prefix_revision` (the prefix's generation) |
+| Index version | `index_version` (now `full-v1`) |
+| Hashes | `source_hash` (blob SHA for docs, body SHA-256 for Wiki), `body_hash`, `raw_hash` |
+| Full text | `raw` (path or slug + two newlines + body), `segmented` (from the same Worker segmenter) |
+| Sizes | `raw_bytes`, `segmented_bytes`, `row_bytes` (UTF-8 bytes of every string in the row + a fixed 256) |
+| State | `coverage` (`full` / `out_of_range`), `reason`, `observed_at` |
+
+- A row over a limit becomes `out_of_range`: the hashes and the reason stay, `raw` and `segmented` are empty. A source whose original could not be fetched gets no row.
+- `doc_sparse_fts_v1` uses a view of only the `coverage = 'full'` rows as its external content, and triggers follow inserts, updates and deletes.
+- The position map behind excerpts is not stored. Each search builds it.
+- The prefix's generation is `source_revision` on `search_docs`. A trigger adds 1 for every `UPDATE` that writes `repo`, `type`, `doc_path`, `content`, `updated_at`, `indexed_at` or `source_version` of a doc or Wiki row. It adds 1 even when the values are the same, and not for an update of `source_revision` itself.
+- A full-text row belongs to the current prefix only when its version, `prefix_indexed_at` and `prefix_revision` match the `search_docs` row. On a prefix update or delete, triggers remove the full-text row and its index entry, even while full-text storage is off.
 
 ### `doc_edges`
 
@@ -131,6 +146,7 @@ The Durable Object classes that once served MCP (`RagMcpAgent`, `RagMcpAgentV2`)
 | What | How |
 |---|---|
 | The Vectorize and D1 indexes, `IssueStore`'s records and watermarks | Re-read from GitHub and rebuilt (cron after `/admin/reset-hashes`). It proceeds within cron's caps, so it takes time |
+| Document full text | Goes away with its `search_docs` row. Re-read from GitHub and prepared again with `/admin/backfill-doc-sparse` |
 | `mention` and relation edges | Rebuilt from the stored bodies with `/admin/backfill-edges` |
 | Feedback memory (`memory_*`) | Not on GitHub, so it cannot be recovered |
 | OAuth records in KV | Cannot be recovered. Users sign in again |

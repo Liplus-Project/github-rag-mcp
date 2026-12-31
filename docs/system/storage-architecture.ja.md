@@ -75,7 +75,22 @@
 
 ### 文書の全文
 
-`doc_sparse_sources` が文書・Wiki の全文を 1 資料 1 行で持ち、`doc_sparse_fts_v1` が全文を持てた行だけを索引する（マイグレーション 0009）。`search_docs` の `source_version` と `source_revision` が先頭の版を表し、先頭が変わると trigger が古い全文を消す。詳しい契約は [Doc/wiki 全文 sparse source 基盤](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/6-full-sparse-sources.ja.md) にある。
+`doc_sparse_sources` が文書・Wiki の全文を 1 資料 1 行（`vector_id` が一意）で持ち、`doc_sparse_fts_v1` が全文を持てた行だけを索引する（マイグレーション 0009）。メタデータの正は `search_docs` のままで、先頭の本文・FTS5 の表・vector は 0009 で変わらない。
+
+| 持つ物 | 列 |
+|---|---|
+| 元の版と、結び付いた先頭 | `source_version`、`prefix_indexed_at`（先頭を索引した時刻）、`prefix_revision`（先頭の世代） |
+| 索引の版 | `index_version`（今は `full-v1`） |
+| hash | `source_hash`（文書は blob SHA、Wiki は本文の SHA-256）、`body_hash`、`raw_hash` |
+| 全文 | `raw`（path か slug + 改行 2 つ + 本文）、`segmented`（同じ Worker の分かち書き） |
+| 大きさ | `raw_bytes`、`segmented_bytes`、`row_bytes`（行の文字列すべての UTF-8 バイト数 + 固定の 256） |
+| 状態 | `coverage`（`full` / `out_of_range`）、`reason`、`observed_at` |
+
+- 上限を超えた行は `out_of_range` になり、hash と理由を残して `raw`・`segmented` を空にする。原文を取得できなかった資料には行を作らない。
+- `doc_sparse_fts_v1` は `coverage = 'full'` の行だけの view を external content とし、行の追加・更新・削除に trigger で追従する。
+- 抜粋の位置の対応表は保存しない。検索のたびに作る。
+- 先頭の世代は `search_docs` の `source_revision` が表す。文書・Wiki の行の `repo`・`type`・`doc_path`・`content`・`updated_at`・`indexed_at`・`source_version` を書く `UPDATE` ごとに、trigger が 1 増やす。値が同じ更新でも増え、`source_revision` 自体の更新では増えない。
+- 全文の行が今の先頭の物と言えるのは、版・`prefix_indexed_at`・`prefix_revision` が `search_docs` の行と一致するときだけである。先頭の更新と削除では、全文保存が無効のままでも trigger が全文の行と索引を消す。
 
 ### `doc_edges`
 
@@ -131,6 +146,7 @@ Worker がかつて MCP を提供していた Durable Object の class（`RagMcp
 | 物 | 戻し方 |
 |---|---|
 | Vectorize と D1 の索引、`IssueStore` の記録と watermark | GitHub から取り直して作り直せる（`/admin/reset-hashes` の後の cron）。cron の上限の中で進むので時間はかかる |
+| 文書の全文 | `search_docs` の行を消すと一緒に消える。GitHub から取り直して `/admin/backfill-doc-sparse` で準備し直せる |
 | `mention` エッジ・関係エッジ | 保存済みの本文から `/admin/backfill-edges` で作り直せる |
 | feedback memory（`memory_*`） | GitHub には無いので取り直せない |
 | KV の OAuth の記録 | 取り直せない。利用者がサインインし直す |
