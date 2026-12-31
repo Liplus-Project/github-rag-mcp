@@ -28,6 +28,7 @@
 import type { Env } from "./types.js";
 import { githubReadToken } from "./github-app-auth.js";
 import { listRepoDocPaths } from "./poller.js";
+import { deleteVectors } from "./vector-delete.js";
 import { fitsVectorizeIdCap, legacyDocVectorId } from "./pipeline/legacy-vector-id.js";
 
 /**
@@ -43,13 +44,6 @@ export const DEFAULT_PURGE_LIMIT = 500;
 
 /** Hard ceiling on the per-call limit a caller may request. */
 export const MAX_PURGE_LIMIT = 2000;
-
-/**
- * IDs per `deleteByIds` call. Vectorize documents no cap for deletes; the closest
- * documented Workers-side bound is 1000 vectors per upsert batch, so this stays
- * comfortably inside it.
- */
-const DELETE_BATCH_SIZE = 500;
 
 /** The only surface with confirmed legacy orphans (issue #204 scope). */
 export type PurgeSurface = "doc";
@@ -145,11 +139,8 @@ export async function purgeLegacyDocVectors(
   const slice = ids.slice(cursor, cursor + limit);
   let deleted = 0;
   if (!dryRun) {
-    for (let i = 0; i < slice.length; i += DELETE_BATCH_SIZE) {
-      const batch = slice.slice(i, i + DELETE_BATCH_SIZE);
-      await env.VECTORIZE.deleteByIds(batch);
-      deleted += batch.length;
-    }
+    await deleteVectors(env.VECTORIZE, slice);
+    deleted = slice.length;
   }
 
   const covered = Math.min(cursor + slice.length, ids.length);

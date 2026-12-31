@@ -16,12 +16,13 @@ const MARKS = [
 ];
 
 let deleted: string[][];
-let vectorsFail: boolean;
+/** Delete calls Vectorize accepts before it starts failing. */
+let vectorCallsLeft: number;
 
 beforeAll(() => applyD1Migrations(env.DB_FTS, env.TEST_MIGRATIONS));
 beforeEach(() => {
   deleted = [];
-  vectorsFail = false;
+  vectorCallsLeft = Infinity;
 });
 
 const store = () => env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global"));
@@ -34,7 +35,9 @@ async function purge(query: string, polled = "synthetic/polled"): Promise<Respon
       ...env, DB_FTS: env.DB_FTS, ISSUE_STORE: env.ISSUE_STORE, ADMIN_TOKEN: TOKEN, POLL_REPOS: polled,
       VECTORIZE: {
         deleteByIds: async (ids: string[]) => {
-          if (vectorsFail) throw new Error("vectorize down");
+          // The limit production answers with (issue #428).
+          if (ids.length > 100) throw new Error(`too many ids in payload; max id count is 100, got ${ids.length}`);
+          if (vectorCallsLeft-- <= 0) throw new Error("vectorize down");
           deleted.push(ids);
         },
       },
@@ -126,9 +129,34 @@ describe("/admin/purge-repo", () => {
   it("keeps the rows, the only list of the vector IDs, when the vectors cannot be deleted", async () => {
     const repo = "synthetic/vector-failure";
     await seed(repo);
-    vectorsFail = true;
+    vectorCallsLeft = 0;
     expect((await purge(`repo=${repo}`)).status).toBe(500);
     expect(await state(repo)).toEqual(SEEDED);
+  });
+
+  it("splits the vector delete, and removes no row until every part succeeded", async () => {
+    const repo = "synthetic/many";
+    await seed(repo);
+    for (let n = 4; n <= 250; n++) {
+      await upsertFtsRow(env.DB_FTS, {
+        vectorId: `${repo}#${n}`, repo, type: "issue", number: n, state: "open", labels: "", milestone: "",
+        assignees: "", updatedAt: AT, content: "filler",
+      });
+    }
+    const seeded = await state(repo);
+    expect(seeded).toEqual({ ...SEEDED, rows: 250 });
+
+    vectorCallsLeft = 1;
+    expect((await purge(`repo=${repo}`)).status).toBe(500);
+    expect(deleted.map((ids) => ids.length)).toEqual([100]);
+    expect(await state(repo)).toEqual(seeded);
+
+    deleted = [];
+    vectorCallsLeft = Infinity;
+    expect(await (await purge(`repo=${repo}`)).json()).toMatchObject({ rows: 250, edges: 2, remaining: 0, done: true });
+    expect(deleted.map((ids) => ids.length)).toEqual([100, 100, 50]);
+    expect(new Set(deleted.flat()).size).toBe(250);
+    expect(await state(repo)).toEqual(EMPTY);
   });
 
   it.each([

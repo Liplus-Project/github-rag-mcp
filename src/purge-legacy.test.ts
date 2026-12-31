@@ -40,6 +40,8 @@ function makeEnv() {
   const vectorDeletes: string[] = [];
   const batchSizes: number[] = [];
   const deleteByIds = vi.fn(async (ids: string[]) => {
+    // The limit production answers with (issue #428).
+    if (ids.length > 100) throw new Error(`too many ids in payload; max id count is 100, got ${ids.length}`);
     batchSizes.push(ids.length);
     vectorDeletes.push(...ids);
   });
@@ -215,14 +217,30 @@ describe("purge-legacy: per-run cap", () => {
   });
 
   it("batches the delete calls rather than one call per ID", async () => {
-    const paths = Array.from({ length: 1200 }, (_, i) => `docs/${i}.md`);
+    const paths = Array.from({ length: 1250 }, (_, i) => `docs/${i}.md`);
     stubTree(paths);
-    const { env, batchSizes } = makeEnv();
+    const { env, batchSizes, vectorDeletes } = makeEnv();
 
     const summary = await purgeLegacyDocVectors(REPO, env, { limit: MAX_PURGE_LIMIT });
 
-    expect(summary.deleted).toBe(1200);
-    expect(batchSizes).toEqual([500, 500, 200]);
+    expect(summary.deleted).toBe(1250);
+    expect(batchSizes).toEqual([...Array(12).fill(100), 50]);
+    expect(vectorDeletes).toEqual(paths.map((p) => legacyDocVectorId(REPO, p)));
+  });
+
+  it("deletes the whole slice when repeated after a batch failed partway", async () => {
+    const paths = Array.from({ length: 250 }, (_, i) => `docs/${i}.md`);
+    stubTree(paths);
+    const { env, vectorDeletes, deleteByIds } = makeEnv();
+    const accept = deleteByIds.getMockImplementation()!;
+    deleteByIds.mockImplementationOnce(accept).mockRejectedValueOnce(new Error("vectorize down"));
+
+    await expect(purgeLegacyDocVectors(REPO, env, {})).rejects.toThrow("vectorize down");
+    expect(vectorDeletes).toHaveLength(100);
+
+    const summary = await purgeLegacyDocVectors(REPO, env, {});
+    expect(summary).toMatchObject({ deleted: 250, done: true });
+    expect(new Set(vectorDeletes).size).toBe(250);
   });
 
   it("defaults the limit to DEFAULT_PURGE_LIMIT", async () => {
