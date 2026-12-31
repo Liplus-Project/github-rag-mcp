@@ -18,8 +18,9 @@ export interface SparseSource {
   coverage: 'full' | 'out_of_range'; reason: string; observedAt: string;
 }
 
-/** A fetched original as text. `body` has U+FFFD in place of bytes that are not UTF-8. */
-export interface SourceText { body: string; byteLength: number; invalidUtf8: boolean }
+/** A fetched original as text. `body` is what the prefix is built from, with U+FFFD in place of
+ *  bytes that are not UTF-8. `original` is what the full text keeps. */
+export interface SourceText { body: string; original: string; byteLength: number; invalidUtf8: boolean }
 
 export function isValidUtf8(bytes: Uint8Array): boolean {
   try {
@@ -31,10 +32,20 @@ export function isValidUtf8(bytes: Uint8Array): boolean {
   }
 }
 
+/** Doc text whose `body` is the one default ingest decodes, without a leading BOM. `original` keeps
+ *  the BOM, because the blob SHA covers it. */
+export function docSourceText(bytes: Uint8Array): SourceText {
+  const invalidUtf8 = !isValidUtf8(bytes);
+  const body = new TextDecoder('utf-8').decode(bytes);
+  return { body, original: invalidUtf8 ? body : new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(bytes),
+    byteLength: bytes.byteLength, invalidUtf8 };
+}
+
 /** Wiki text as `Response.text()` gives it, BOM handling included: the page version is the
  *  hash of that text, so cron and the operator path have to decode alike. */
 export async function wikiSourceText(bytes: Uint8Array): Promise<SourceText> {
-  return { body: await new Response(bytes).text(), byteLength: bytes.byteLength, invalidUtf8: !isValidUtf8(bytes) };
+  const body = await new Response(bytes).text();
+  return { body, original: body, byteLength: bytes.byteLength, invalidUtf8: !isValidUtf8(bytes) };
 }
 
 /** Conservative owner budget: all TEXT bytes plus 256 bytes of scalar/header allowance. */

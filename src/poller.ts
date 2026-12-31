@@ -1170,7 +1170,7 @@ export async function pollDocs(
     try {
       // Fetch file content
       fetchesIssued++;
-      const { body: content, invalidUtf8 } = docSparseEnabled(env)
+      const { body: content, original, invalidUtf8 } = docSparseEnabled(env)
         ? await fetchDocBlob(
             repo,
             entry.sha,
@@ -1185,10 +1185,11 @@ export async function pollDocs(
               await githubReadToken(env, budget.fetch),
               budget,
             ),
+            original: undefined,
             invalidUtf8: false,
           };
 
-      const result = await processAndUpsertDoc(env, storeStub, repo, entry.path, content, entry.sha, invalidUtf8);
+      const result = await processAndUpsertDoc(env, storeStub, repo, entry.path, content, entry.sha, invalidUtf8, original);
 
       if (result.embedded) {
         embedded++;
