@@ -639,7 +639,7 @@ Count the state of preparation with:
 POST /admin/doc-sparse-stats?repo=owner/repo&type=doc
 ```
 
-`rows` gives counts and total sizes per state (`full` / `out_of_range` / `unprepared` / `version_mismatch`) and index version. `legacy_version_unverified` counts sources that have full text but no version on the index row. It counts indexed sources, not the files now in the repository.
+`rows` gives counts and total sizes per state (`full` / `out_of_range` / `unprepared` / `version_mismatch`) and index version. `legacy_version_unverified` counts sources that have a prepared row (`out_of_range` included) but no version on the index row. It counts indexed sources, not the files now in the repository.
 
 ### Keep full text at ingest too
 

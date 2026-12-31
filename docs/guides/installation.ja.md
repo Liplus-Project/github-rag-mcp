@@ -639,7 +639,7 @@ POST /admin/backfill-doc-sparse?repo=owner/repo&type=doc
 POST /admin/doc-sparse-stats?repo=owner/repo&type=doc
 ```
 
-`rows` は状態（`full` / `out_of_range` / `unprepared` / `version_mismatch`）と索引の版ごとの件数と合計の大きさである。`legacy_version_unverified` は、全文はあるが索引の行に版の記録が無い件数。数えるのは索引済みの資料で、repository の今のファイルの数ではない。
+`rows` は状態（`full` / `out_of_range` / `unprepared` / `version_mismatch`）と索引の版ごとの件数と合計の大きさである。`legacy_version_unverified` は、準備済みの行（`out_of_range` を含む）はあるが、索引の行に版の記録が無い件数。数えるのは索引済みの資料で、repository の今のファイルの数ではない。
 
 ### 取り込みでも全文を保つ
 
