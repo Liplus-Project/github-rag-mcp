@@ -29,7 +29,7 @@ MCP の版、サインイン、GitHub の読み取り、ブリッジについて
 要求: [索引の修復](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.ja.md) R-1
 
 - **専用の secret `ADMIN_TOKEN` を使う。** 2027-01-01 に人が決めた。管理 endpoint は AI の席が呼ぶので、席が値を持つ。GitHub の token のままでは、漏れたときに GitHub まで届く。専用の値なら、届くのは索引の管理だけになる。GitHub の読み取りは先に App の token へ移っていて、`GITHUB_TOKEN` を席に渡す理由はこの認証だけだった。
-- **2026-10-13 の判断（[#286](https://github.com/Liplus-Project/github-rag-mcp/issues/286)）を置き換える。** 前は、secret を増やさず、既にある `GITHUB_TOKEN` の一致を使うと決めていた。#286 に理由の詳しい記録は無い。
+- **専用の secret を増やさない原則の、ただ一つの例外である。** 2026-10-13 の判断（[#286](https://github.com/Liplus-Project/github-rag-mcp/issues/286)）は、原則として残る。#286 に理由の詳しい記録は無い。人が例外と認めたのは `ADMIN_TOKEN` だけである（[#429](https://github.com/Liplus-Project/github-rag-mcp/issues/429)）。これを前例にせず、ほかの専用の secret が要るときは、あらためて人に確かめる。
 - **`GITHUB_TOKEN` を代わりの経路に残さない。** 通る間は、渡す理由が残る。その代わり、`ADMIN_TOKEN` を登録するまで、管理 endpoint はすべて 401 になる。
 
 ## URL 形式の `client_id`（CIMD）

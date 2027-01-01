@@ -29,7 +29,7 @@ Requirements: [Worker GitHub access](https://github.com/Liplus-Project/github-ra
 Requirements: [Index repair](https://github.com/Liplus-Project/github-rag-mcp/blob/main/docs/requirements/index-repair.md) R-1
 
 - **A secret of their own, `ADMIN_TOKEN`.** Decided by a human on 2027-01-01. AI sessions call these endpoints, so they hold the value. When it was a GitHub token, a leak opened GitHub too; now it reaches only the management of the index. GitHub reads had already moved to the App's token, so nothing but this authentication still needed `GITHUB_TOKEN` handed out.
-- **This replaces the decision of 2026-10-13** ([#286](https://github.com/Liplus-Project/github-rag-mcp/issues/286)) to add no secret and match the existing `GITHUB_TOKEN`. That issue records no detailed reason for it.
+- **`ADMIN_TOKEN` is the only exception to adding no dedicated secret.** The decision of 2026-10-13 ([#286](https://github.com/Liplus-Project/github-rag-mcp/issues/286)) still stands as the principle; that issue records no detailed reason for it. A human allowed this one exception ([#429](https://github.com/Liplus-Project/github-rag-mcp/issues/429)). Do not take it as a precedent: ask a human before adding any other dedicated secret.
 - **`GITHUB_TOKEN` is not kept as a second way in.** While it works, there is still a reason to hand it out. The cost is that every admin endpoint answers 401 until `ADMIN_TOKEN` is registered.
 
 ## URL-form `client_id` (CIMD)
