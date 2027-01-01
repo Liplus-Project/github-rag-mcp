@@ -682,11 +682,9 @@ const innerHandler: ExportedHandler<Env> = {
       }
 
       // Rewrite ctx.props to the McpProps shape the tool handlers expect.
-      // Pass the GitHub access token so they can make API calls.
       writeMcpProps(ctx, {
         githubUserId: props.githubUserId,
         githubLogin: props.githubLogin,
-        accessToken: props.githubAccessToken,
       });
 
       // Callable form (not `.fetch`): only this one reads `ctx.props` and

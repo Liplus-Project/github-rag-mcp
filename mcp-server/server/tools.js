@@ -29,7 +29,8 @@ export const TOOLS = [
       "(a page may hold fewer than top_k entities, or none, and still carry next_cursor, an entity may appear again on a later page, " +
       "incomplete: true means a source could not be read: next_cursor is null, so repeat that same call instead of ending there, " +
       "and created_desc cannot be walked: next_cursor is null); " +
-      "(3) doc content fetch — include_content: true inlines raw content on top doc and wiki_doc results; " +
+      "(3) doc content fetch — include_content: true inlines raw content on top doc and wiki_doc results, " +
+      "and a row whose body could not be read carries content_error instead; " +
       "(4) stored-content fetch — vector_ids reads back the body text the index holds for the named rows, " +
       "for every type and with no GitHub API call, truncated at the 8000-character ingest ceiling. " +
       "Structured filters (repo, path_prefix, state, labels, milestone, assignee, type) apply across modes 1-3 " +

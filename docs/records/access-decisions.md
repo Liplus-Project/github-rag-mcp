@@ -21,6 +21,8 @@ Requirements: [Worker GitHub access](https://github.com/Liplus-Project/github-ra
 - **Read with the token of an organization's App, not a person's.** The index does not stop when a personal account becomes unusable.
 - **No fallback to `GITHUB_TOKEN` when the App fails.** Reads would keep succeeding on a personal token and hide that the App is broken.
 - **A changed token can make ETags stop matching.** On 2026-11-30 the same list's ETag was seen to differ with and without a token. Two installation tokens were not compared. The budget already counts ordinary responses and retries do not depend on 304, so correctness is unaffected.
+- **The doc bodies of `include_content` are read with the Worker's token too** ([#437](https://github.com/Liplus-Project/github-rag-mcp/issues/437)). They used to be read with the user's GitHub token stored at sign-in. Nothing renews that token, so it can expire while the sign-in is still valid. Only active members of the organization can sign in, they can already read the indexed body of the same docs (the first 8000 characters) with `vector_ids`, and only docs in the index are read.
+- **The user's GitHub token is not renewed at refresh.** It would add the rotation of GitHub's refresh token and the handling of its failures, and a grant whose token is already dead would stay broken until the next sign-in.
 
 ## Admin endpoints
 
