@@ -150,6 +150,8 @@ export const searchInputSchema = z.object({
             "When true, inline live doc bodies from the GitHub contents API and wiki_doc bodies from raw wiki URLs. " +
               "Successful live bodies carry content_source=github_live and content_version=SHA-256 of the returned text; " +
               "their source_id identifies this live version, separately from the indexed snapshot. " +
+              "A row whose body could not be read carries content_error instead: reason=github_status with GitHub's status, " +
+              "or reason=fetch_failed for any other failure. The search itself still succeeds. " +
               `Capped at ${INCLUDE_CONTENT_MAX_DOCS} rows of each type. Non-doc rows are unaffected. ` +
               "Graph-axis bodies remain the indexed copy, marked content_source=index."
           ),

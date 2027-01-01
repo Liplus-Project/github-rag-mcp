@@ -21,8 +21,8 @@ MCP client -- stdio (2025 era, SDK v1) -- bridge -- HTTPS POST /mcp (2026-07-28)
 |---|---|---|---|
 | Worker access token | Bridge → Worker | The bridge's token file, the Worker's KV | 1 hour |
 | Worker refresh token | Same | Same | 30 days |
-| User's GitHub token | GitHub reads of MCP tools (`include_content`) | The grant's props (KV) | GitHub's rules |
-| App installation token | GitHub reads of cron, the push webhook and repairs; the organization check | Isolate memory only | 1 hour from GitHub, used until 5 minutes before expiry |
+| User's GitHub token | Learning who signed in, at sign-in only; not used afterwards | The grant's props (KV) | GitHub's rules |
+| App installation token | GitHub reads of cron, the push webhook, repairs and MCP tools (docs of `include_content`); the organization check | Isolate memory only | 1 hour from GitHub, used until 5 minutes before expiry |
 | App JWT | Getting the installation token | Not stored | 9 minutes, with the issue time set 60 seconds back |
 | `GITHUB_TOKEN` | Reads when there is no key | Worker secret | — |
 | `ADMIN_TOKEN` | Authentication of admin endpoints; opens nothing else | Worker secret, the caller's environment variable | Until replaced |

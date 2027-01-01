@@ -633,18 +633,26 @@ describe("vector_id on results (content-fetch R-6)", () => {
 describe("live bodies with include_content (content-fetch R-7)", () => {
   const repo = "hybrid/live";
   let fetched: string[];
+  let authorizations: Map<string, string | null>;
+  /** Answers that replace the stand-in's, by URL. */
+  let answers: Map<string, () => Response>;
 
   beforeEach(() => {
     fetched = [];
+    authorizations = new Map();
+    answers = new Map();
     for (let i = 1; i <= 6; i++) {
       addDense(repo, `live-doc-${i}`, { type: "doc", state: "active", docPath: `docs/${i}.md` }, 1 - i / 100);
       addDense(repo, `live-wiki-${i}`, { type: "wiki_doc", state: "active" }, 1 - i / 100 - 0.001,
         { wiki_path: `Page-${i}`, wiki_extension: i === 2 ? "org" : "md" });
     }
     addDense(repo, "live-issue", { number: 1 }, 0.1);
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
       fetched.push(url);
+      authorizations.set(url, new Headers(init?.headers).get("authorization"));
+      const answer = answers.get(url);
+      if (answer) return answer();
       if (url.startsWith("https://raw.githubusercontent.com/wiki/")) return new Response(`最新 ${url}`);
       const bytes = new TextEncoder().encode(`最新 ${url}`);
       return Response.json({ encoding: "base64", content: btoa(String.fromCharCode(...bytes)) });
@@ -675,6 +683,66 @@ describe("live bodies with include_content (content-fetch R-7)", () => {
     expect(fetched).toEqual([url]);
     expect(response.results).toHaveLength(1);
     expect(response.results[0]).toMatchObject({ doc_path: path, content: `最新 ${url}` });
+  });
+
+  it("reads docs with the Worker's read token and wiki pages with none", async () => {
+    await search({ repo, query: "needle", rerank: false, top_k: 50, include_content: true });
+    expect(authorizations.get(docUrl(1))).toBe(`Bearer ${bindings.GITHUB_TOKEN}`);
+    expect(authorizations.get(wikiUrl(1))).toBeNull();
+  });
+
+  it("inlines a scanned doc from its own repository", async () => {
+    const scanned = "hybrid/live-scan";
+    await runInDurableObject(env.ISSUE_STORE.get(env.ISSUE_STORE.idFromName("global")), (s: IssueStore) => {
+      s.upsertDoc({ repo: scanned, path: "docs/1.md", blobSha: "b", updatedAt: "2026-11-04T00:00:00Z" });
+    });
+    const url = `https://api.github.com/repos/${scanned}/contents/docs/1.md`;
+    const response = await search({ repo: scanned, since: "2026-11-01T00:00:00Z", include_content: true });
+    expect(response.results).toMatchObject([{ content: `最新 ${url}`, content_source: "github_live" }]);
+    expect(authorizations.get(url)).toBe(`Bearer ${bindings.GITHUB_TOKEN}`);
+  });
+
+  it("marks each row it could not read and returns the search", async () => {
+    answers.set(docUrl(1), () => Response.json({ message: "answer-text" }, { status: 401 }));
+    answers.set(docUrl(2), () => { throw new TypeError("answer-text"); });
+    answers.set(docUrl(3), () => Response.json({ encoding: "none", content: "", note: "answer-text" }));
+    answers.set(wikiUrl(1), () => new Response("answer-text", { status: 404 }));
+    answers.set(wikiUrl(2), () => { throw new TypeError("answer-text"); });
+
+    const response = await search({ repo, query: "needle", rerank: false, top_k: 50, include_content: true });
+    expect(response.results).toHaveLength(13);
+    const failed = response.results.filter((r: any) => "content_error" in r);
+    expect(Object.fromEntries(failed.map((r: any) => [r.vector_id, r.content_error]))).toEqual({
+      "live-doc-1": { reason: "github_status", status: 401 },
+      "live-doc-2": { reason: "fetch_failed" },
+      "live-doc-3": { reason: "fetch_failed" },
+      "live-wiki-1": { reason: "github_status", status: 404 },
+      "live-wiki-2": { reason: "fetch_failed" },
+    });
+    for (const row of failed) {
+      expect(row).not.toHaveProperty("content");
+      expect(row).not.toHaveProperty("content_source");
+    }
+    expect(response.results.filter((r: any) => "content" in r)).toHaveLength(5);
+    expect(JSON.stringify(response)).not.toContain("answer-text");
+    expect(JSON.stringify(response)).not.toContain(bindings.GITHUB_TOKEN);
+  });
+
+  it("marks docs, and still reads wiki pages, when no token can be obtained", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      Object.assign(bindings, { GITHUB_APP_PRIVATE_KEY: "" });
+      const response = await search({ repo, query: "needle", rerank: false, top_k: 50, include_content: true });
+      const docs = response.results.filter((r: any) => r.type === "doc");
+      expect(docs.filter((r: any) => "content_error" in r).map((r: any) => r.content_error))
+        .toEqual(Array.from({ length: 5 }, () => ({ reason: "fetch_failed" })));
+      expect(response.results.filter((r: any) => "content" in r).map((r: any) => r.type))
+        .toEqual(Array.from({ length: 5 }, () => "wiki_doc"));
+      expect(fetched.filter((url) => url.startsWith("https://api.github.com/"))).toEqual([]);
+      expect(errorLog).toHaveBeenCalledTimes(1);
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 
   it("reads nothing from GitHub and inlines nothing when it is omitted", async () => {

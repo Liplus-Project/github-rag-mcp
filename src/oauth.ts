@@ -85,13 +85,12 @@ export interface OAuthEnv extends OrgMembershipEnv {
 /**
  * Props consumed by the MCP tool handlers on the /mcp route, after the inner
  * handler rewrites ctx.props from GitHubUserProps. Distinct from
- * GitHubUserProps so the MCP surface does not see GitHub refresh tokens it has
- * no use for.
+ * GitHubUserProps so the MCP surface does not see the user's GitHub tokens: it
+ * reads GitHub with the Worker's own token (`./github-app-auth.ts`).
  */
 export interface McpProps {
   githubUserId: number;
   githubLogin: string;
-  accessToken: string;
 }
 
 /**

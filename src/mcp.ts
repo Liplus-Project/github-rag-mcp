@@ -34,7 +34,6 @@
  */
 
 import { registerMemoryTools, rememberResult, memoryCall, hashReturnedContent, MEMORY_INSTRUCTIONS, MEMORY_RECORDING_PROTOCOL } from "./memory-api.js";
-import { getMcpAuthContext } from "agents/mcp/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import { searchInputSchema, searchOutputSchema, CITED_RESULTS_MAX, INCLUDE_CONTENT_MAX_DOCS } from "./search-contract.js";
 import { literalQueryHint } from "./literal-query.js";
@@ -44,7 +43,6 @@ import type {
   ReleaseRecord,
   VectorMetadata,
 } from "./types.js";
-import type { McpProps } from "./oauth.js";
 import {
   queryFts,
   detectUnmatchedFilters,
@@ -55,6 +53,7 @@ import {
 } from "./fts.js";
 import { rerankCandidates, rerankWasApplied, RERANK_MAX_CANDIDATES } from "./rerank.js";
 import { queryNeighbors, queryCitedItems, getDocsByVectorIds, graphSeeds, issueSlug, type CitedItem, type GraphNeighbor } from "./graph.js";
+import { githubReadToken } from "./github-app-auth.js";
 import { encodeRepoPath } from "./github-path.js";
 import { decodeScanCursor, runScan, type ScanResult } from "./scan.js";
 import {
@@ -76,25 +75,7 @@ function getStore(env: Env): DurableObjectStub {
   return env.ISSUE_STORE.get(id);
 }
 
-/**
- * The authenticated user's GitHub access token for the request being served.
- *
- * The props are the ones `index.ts` wrote onto `ctx` before handing the
- * request to the MCP handler; the handler republishes them per request through
- * an AsyncLocalStorage store, which is what `getMcpAuthContext()` reads. There
- * is no instance field to hold them any more — the server object itself lives
- * only for the duration of one request.
- */
-function getGitHubToken(): string {
-  const props = getMcpAuthContext()?.props as McpProps | undefined;
-  const token = props?.accessToken;
-  if (!token) {
-    throw new Error("No GitHub access token available");
-  }
-  return token;
-}
-
-/** Build GitHub API request headers using the authenticated user's token */
+/** Build GitHub API request headers for the given token */
 function githubHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -369,7 +350,8 @@ export function createRagMcpServer(env: Env): McpServer {
         "next_cursor, and an entity may appear again on a later page. incomplete: true means a source could not be read: next_cursor is null, " +
         "so repeat that same call instead of ending there. created_desc cannot be walked: next_cursor is null.\n" +
         "  3. Doc content fetch: pass include_content: true to inline the raw file content of top doc and wiki_doc results " +
-        "(docs via GitHub Contents API, wiki_docs via raw.githubusercontent.com/wiki; capped at the first few rows of each).\n" +
+        "(docs via GitHub Contents API, wiki_docs via raw.githubusercontent.com/wiki; capped at the first few rows of each). " +
+        "A row whose body could not be read carries content_error instead of content.\n" +
         "  4. Stored-content fetch: pass vector_ids (the vector_id values carried by earlier search-mode results) to read back the " +
         "body text the index holds for those exact rows — the way to read an issue / PR / comment / review / release / " +
         "diff body without a second round trip to GitHub. Served from D1, so it makes no GitHub API call; what it " +
@@ -533,7 +515,7 @@ export function createRagMcpServer(env: Env): McpServer {
         type ScanResultRow = ScanResult & { content?: string };
         const items: ScanResultRow[] = scan.rows;
         if (includeContent) {
-          await inlineDocContent(items, repo);
+          await inlineDocContent(env, items);
         }
 
         return {
@@ -1194,7 +1176,7 @@ export function createRagMcpServer(env: Env): McpServer {
 
       // Optional doc content inlining (search mode).
       if (includeContent) {
-        await inlineDocContent(items);
+        await inlineDocContent(env, items);
       }
 
       // ── Optional graph expansion (opt-in; default off leaves everything
@@ -1353,83 +1335,83 @@ export function createRagMcpServer(env: Env): McpServer {
   return server;
 }
 
+/** Why a row's live body could not be read. Carries neither the token nor GitHub's answer. */
+type ContentError = { reason: "github_status"; status: number } | { reason: "fetch_failed" };
+
+/** GitHub answered a body read with a status other than success. */
+class GitHubStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`GitHub answered ${status}`);
+  }
+}
+
+/** One file through the Contents API. */
+async function readDocBody(row: InlineRow, token: string): Promise<string> {
+  if (!row.repo || !row.doc_path) throw new Error("doc row without a repository or path");
+  const res = await fetch(`${GITHUB_API}/repos/${row.repo}/contents/${encodeRepoPath(row.doc_path)}`, {
+    headers: githubHeaders(token),
+  });
+  if (!res.ok) throw new GitHubStatusError(res.status);
+  const data = (await res.json()) as { content?: string; encoding?: string };
+  // A file over 1 MB comes back as 200 with encoding "none" and no body.
+  if (typeof data.content !== "string" || data.encoding !== "base64") throw new Error("no file body in the answer");
+  const binary = atob(data.content.replace(/\n/g, ""));
+  return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+}
+
+/** One wiki page through the public raw URL: REST does not expose wiki content. */
+async function readWikiBody(row: InlineRow): Promise<string> {
+  if (!row.repo || !row.wiki_path) throw new Error("wiki row without a repository or page");
+  const url = `https://raw.githubusercontent.com/wiki/${row.repo}/${encodeURIComponent(row.wiki_path)}.${row.wiki_extension || "md"}`;
+  const res = await fetch(url, { headers: { "User-Agent": USER_AGENT } });
+  if (!res.ok) throw new GitHubStatusError(res.status);
+  return res.text();
+}
+
+interface InlineRow {
+  type: string;
+  repo?: string;
+  doc_path?: string;
+  wiki_path?: string;
+  wiki_extension?: string;
+}
+
 /**
- * Inline raw file content on up to INCLUDE_CONTENT_MAX_DOCS doc / wiki_doc rows.
- * Mutates the rows in place (adds a `content` field). Non-doc rows and rows
- * beyond the cap are left untouched.
+ * Inline the live body on up to INCLUDE_CONTENT_MAX_DOCS doc rows and as many
+ * wiki_doc rows. Mutates the rows in place: a row that was read gains `content`,
+ * `content_source` and `content_version`; one that could not be read gains
+ * `content_error` and keeps its index identity. Other rows, and rows beyond the
+ * cap, are left untouched. Never throws, so the search itself is unaffected.
  *
- * Doc rows are fetched via the GitHub Contents REST API (authenticated).
- * Wiki_doc rows are fetched from `raw.githubusercontent.com/wiki/...` —
- * GitHub does not expose wiki content through REST, so the public raw URL
- * is the only path. Both branches share the same INCLUDE_CONTENT_MAX_DOCS
- * cap since they target the same surface (rendered documentation) from the
- * caller's perspective.
+ * Docs are read with the Worker's own GitHub read token (issue #437): the user's
+ * token from sign-in expires while the session lives on. Repository and path come
+ * from the indexed row only, never from the caller's arguments, because that token
+ * may read more than the caller can.
  *
  * Scope note: top-N doc fetch is a fan-out bound. Callers needing more
  * bodies should page by repeating the search.
  */
-async function inlineDocContent<
-  T extends {
-    type: string;
-    repo?: string;
-    doc_path?: string;
-    wiki_path?: string;
-    wiki_extension?: string;
-    content?: string;
-    content_source?: string;
-    content_version?: string;
-  },
->(rows: T[], fallbackRepo?: string): Promise<void> {
-  const docRows = rows.filter((r) => r.type === "doc");
-  const wikiRows = rows.filter((r) => r.type === "wiki_doc");
-  if (docRows.length === 0 && wikiRows.length === 0) return;
+async function inlineDocContent(env: Env, rows: InlineRow[]): Promise<void> {
+  const docRows = rows.filter((r) => r.type === "doc").slice(0, INCLUDE_CONTENT_MAX_DOCS);
+  const wikiRows = rows.filter((r) => r.type === "wiki_doc").slice(0, INCLUDE_CONTENT_MAX_DOCS);
 
-  const docToFetch = docRows.slice(0, INCLUDE_CONTENT_MAX_DOCS);
-  const wikiToFetch = wikiRows.slice(0, INCLUDE_CONTENT_MAX_DOCS);
+  const inline = async (row: InlineRow, read: () => Promise<string>) => {
+    try {
+      const content = await read();
+      const content_version = await hashReturnedContent(content);
+      Object.assign(row, { content, content_source: "github_live", content_version });
+    } catch (err) {
+      const content_error: ContentError =
+        err instanceof GitHubStatusError ? { reason: "github_status", status: err.status } : { reason: "fetch_failed" };
+      Object.assign(row, { content_error });
+    }
+  };
+  const inlineDocs = async () => {
+    if (docRows.length === 0) return;
+    // One request for all rows. Its failure is logged by githubReadToken and marks each doc row.
+    const token = githubReadToken(env);
+    await Promise.all(docRows.map((row) => inline(row, async () => readDocBody(row, await token))));
+  };
 
-  const token = getGitHubToken();
-  const headers = githubHeaders(token);
-
-  await Promise.all([
-    ...docToFetch.map(async (row) => {
-      const docPath = row.doc_path;
-      const itemRepo = row.repo ?? fallbackRepo ?? "";
-      if (!docPath || !itemRepo) return;
-      const url = new URL(`${GITHUB_API}/repos/${itemRepo}/contents/${encodeRepoPath(docPath)}`);
-      try {
-        const res = await fetch(url.toString(), { headers });
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          content?: string;
-          encoding?: string;
-        };
-        if (typeof data.content !== "string" || data.encoding !== "base64") return;
-        const binary = atob(data.content.replace(/\n/g, ""));
-        const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-        const content = new TextDecoder().decode(bytes);
-        const content_version = await hashReturnedContent(content);
-        Object.assign(row, { content, content_source: "github_live", content_version });
-      } catch {
-        // Best-effort inline; a failed fetch leaves `content` unset.
-      }
-    }),
-    ...wikiToFetch.map(async (row) => {
-      const pageName = row.wiki_path;
-      const itemRepo = row.repo ?? fallbackRepo ?? "";
-      const ext = row.wiki_extension || "md";
-      if (!pageName || !itemRepo) return;
-      const url = `https://raw.githubusercontent.com/wiki/${itemRepo}/${encodeURIComponent(pageName)}.${ext}`;
-      try {
-        const res = await fetch(url, {
-          headers: { "User-Agent": "github-rag-mcp/0.1.0" },
-        });
-        if (!res.ok) return;
-        const content = await res.text();
-        const content_version = await hashReturnedContent(content);
-        Object.assign(row, { content, content_source: "github_live", content_version });
-      } catch {
-        // Best-effort inline; a failed fetch leaves `content` unset.
-      }
-    }),
-  ]);
+  await Promise.all([inlineDocs(), ...wikiRows.map((row) => inline(row, () => readWikiBody(row)))]);
 }
